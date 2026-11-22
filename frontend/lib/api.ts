@@ -56,6 +56,35 @@ async function request<T>(path: string, init: RequestInit & { timeoutMs: number 
   return body as T;
 }
 
+/** Errors that mean "the engine is waking up / briefly unreachable" (Render cold start, proxy 502/503/504). */
+export function isWakingError(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === null || err.status === 502 || err.status === 503 || err.status === 504);
+}
+
+/** Back-off covering a ~45 s free-tier cold start. */
+export const WAKE_RETRY_DELAYS_MS = [1_500, 3_000, 5_000, 8_000, 12_000, 15_000];
+
+/**
+ * Retry `fn` while the backend is waking. Non-waking errors (4xx, validation) are thrown at once.
+ * `isCancelled` stops retrying when the result is no longer wanted (e.g. another node was clicked).
+ */
+export async function withWakeRetry<T>(
+  fn: () => Promise<T>,
+  opts: { onRetry?: (attempt: number) => void; isCancelled?: () => boolean; delaysMs?: number[] } = {},
+): Promise<T> {
+  const delays = opts.delaysMs ?? WAKE_RETRY_DELAYS_MS;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!isWakingError(err) || attempt >= delays.length || opts.isCancelled?.()) throw err;
+      opts.onRetry?.(attempt + 1);
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+      if (opts.isCancelled?.()) throw err;
+    }
+  }
+}
+
 export function getStatus(): Promise<ApiStatus> {
   return request<ApiStatus>("/api/status", { method: "GET", timeoutMs: 5_000 });
 }

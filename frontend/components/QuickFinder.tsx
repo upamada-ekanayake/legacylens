@@ -110,7 +110,7 @@ export default function QuickFinder({ graph, onPick, onClose }: { graph: GraphPa
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-slate-900/30 p-4 pt-[12vh]" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 pt-[12vh]" onClick={onClose}>
       <div
         role="dialog"
         aria-modal="true"

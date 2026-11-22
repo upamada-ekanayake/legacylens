@@ -12,6 +12,7 @@ interface Props {
   filters: GraphFilters;
   onFiltersChange: (filters: GraphFilters) => void;
   onSelect: (id: string) => void;
+  onOpenCycleBreaker: (cycleIndex: number) => void;
 }
 
 export function containment(score: number): { label: string; color: string } {
@@ -20,7 +21,7 @@ export function containment(score: number): { label: string; color: string } {
   return { label: "CONTAINED", color: "#10b981" };
 }
 
-export default function Sidebar({ graph, impact, selectedId, filters, onFiltersChange, onSelect }: Props) {
+export default function Sidebar({ graph, impact, selectedId, filters, onFiltersChange, onSelect, onOpenCycleBreaker }: Props) {
   const query = filters.query.trim().toLowerCase();
   const fanIn = useMemo(() => {
     const counts = new Map<string, number>();
@@ -109,18 +110,20 @@ export default function Sidebar({ graph, impact, selectedId, filters, onFiltersC
             <p className="text-xs text-slate-400">No circular imports detected.</p>
           ) : (
             <ul className="space-y-1.5">
-              {graph.cycles.map((c) => (
-                <li key={c.nodes.join("|")}>
-                  <button
-                    type="button"
-                    onClick={() => onSelect(c.nodes[0])}
-                    className="w-full rounded-md border border-rose-200 bg-rose-50/60 p-2 text-left text-[11px] text-rose-800 hover:bg-rose-50"
-                    title={c.description}
-                  >
+              {graph.cycles.map((c, i) => (
+                <li key={c.nodes.join("|")} className="rounded-md border border-rose-200 bg-rose-50/60 p-2 text-[11px] text-rose-800">
+                  <button type="button" onClick={() => onSelect(c.nodes[0])} className="block w-full text-left hover:underline" title={c.description}>
                     <span className="mb-0.5 flex items-center gap-1 font-semibold">
                       <IconCycle size={12} /> {c.nodes.length} files
                     </span>
                     <span className="block break-all font-mono text-rose-700">{c.nodes.join(" ⇄ ")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenCycleBreaker(i)}
+                    className="mt-1.5 whitespace-nowrap rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 ring-1 ring-rose-200 hover:ring-rose-400"
+                  >
+                    Cycle breaker →
                   </button>
                 </li>
               ))}

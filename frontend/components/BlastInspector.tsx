@@ -1,10 +1,11 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { refactoringWaves } from "@/lib/graphAlgo";
 import type { CodeEdge, CodeNode, GraphPayload, ImpactReport, RiskLevel, SymbolInfo, SymbolKind } from "@/lib/types";
 import { copyMarkdownReport, exportManifest, exportSarif, useCopyFeedback } from "./ExportMenu";
 import { RISK_COLORS, ROLE_COLORS } from "./GraphCanvas";
-import { IconCycle, IconDiff, IconDownload, IconFile, IconSparkle, IconSpinner } from "./icons";
+import { IconChevronDown, IconCycle, IconDiff, IconDownload, IconFile, IconSparkle, IconSpinner, IconWaves } from "./icons";
 import { containment } from "./Sidebar";
 import SourcePreview from "./SourcePreview";
 
@@ -23,6 +24,86 @@ interface Props {
   focus: { id: string; line: number; seq: number } | null;
   previewOpen: boolean;
   onTogglePreview: () => void;
+  /** Where the shown impact came from: in-browser preview (syncing / engine unreachable) or the backend engine. */
+  impactOrigin: "local" | "engine";
+  syncing: boolean;
+}
+
+function RefactoringWaves({ graph, selectedId, onSelect }: { graph: GraphPayload; selectedId: string | null; onSelect: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const waves = useMemo(() => refactoringWaves(graph), [graph]);
+  const selectedWave = selectedId ? waves.findIndex((w) => w.some((g) => g.files.includes(selectedId))) : -1;
+  const MAX_GROUPS = 16;
+  return (
+    <section className="overflow-hidden rounded-lg border border-slate-200">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-2 whitespace-nowrap bg-slate-50 px-3 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-slate-100"
+      >
+        <IconChevronDown size={13} className={`shrink-0 transition-transform ${open ? "rotate-180" : ""}`} />
+        <IconWaves size={13} className="shrink-0 text-sky-600" />
+        Safe Refactoring Waves
+        <span
+          className="ml-auto min-w-0 truncate font-mono text-[10px] font-normal text-slate-400"
+          title={selectedWave >= 0 ? `This file is in wave ${selectedWave + 1} of ${waves.length}` : undefined}
+        >
+          {selectedWave >= 0 ? `wave ${selectedWave + 1} of ${waves.length}` : `${waves.length} waves`}
+        </span>
+      </button>
+      {open && (
+        <div className="space-y-2 border-t border-slate-200 p-3" aria-label="Refactoring waves">
+          <p className="text-[11px] text-slate-500">
+            Dependency-first order from the parsed graph. Files in one wave only depend on earlier waves, so each wave can ship as parallel PRs.
+            Circular dependencies are grouped and must change together.
+          </p>
+          <ol className="space-y-2">
+            {waves.map((wave, i) => (
+              <li key={i} className={`rounded-md border p-2 ${i === selectedWave ? "border-sky-300 bg-sky-50/60" : "border-slate-100"}`}>
+                <p className="mb-1 flex items-center gap-1.5 whitespace-nowrap text-[11px] font-semibold text-slate-700">
+                  Wave {i + 1}
+                  <span className="font-normal text-slate-400">
+                    {wave.length} {wave.length === 1 ? "PR" : "parallel PRs"}
+                  </span>
+                </p>
+                <div className="flex flex-wrap gap-1">
+                  {wave.slice(0, MAX_GROUPS).map((group) =>
+                    group.cycle ? (
+                      <span key={group.files.join("|")} className="flex max-w-full flex-wrap items-center gap-1 rounded bg-rose-50 px-1.5 py-0.5 ring-1 ring-rose-200" title="Circular dependency: change together">
+                        <IconCycle size={10} className="text-rose-600" />
+                        {group.files.map((id) => (
+                          <WaveFile key={id} id={id} selected={id === selectedId} onSelect={onSelect} />
+                        ))}
+                      </span>
+                    ) : (
+                      <WaveFile key={group.files[0]} id={group.files[0]} selected={group.files[0] === selectedId} onSelect={onSelect} />
+                    ),
+                  )}
+                  {wave.length > MAX_GROUPS && <span className="text-[10px] text-slate-400">+{wave.length - MAX_GROUPS} more</span>}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function WaveFile({ id, selected, onSelect }: { id: string; selected: boolean; onSelect: (id: string) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(id)}
+      title={`Trace ${id}`}
+      className={`max-w-full truncate rounded px-1.5 py-px font-mono text-[10px] ring-1 ${
+        selected ? "bg-sky-100 text-sky-800 ring-sky-300" : "bg-white text-slate-700 ring-slate-200 hover:ring-sky-300"
+      }`}
+    >
+      {id}
+    </button>
+  );
 }
 
 const RISK_BADGE: Record<RiskLevel, string> = {
@@ -254,6 +335,8 @@ export default function BlastInspector({
   focus,
   previewOpen,
   onTogglePreview,
+  impactOrigin,
+  syncing,
 }: Props) {
   const nodes = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph.nodes]);
   const hotspots = useMemo(() => {
@@ -298,6 +381,7 @@ export default function BlastInspector({
                 </ul>
               </section>
             )}
+            <RefactoringWaves graph={graph} selectedId={null} onSelect={onSelect} />
           </div>
         ) : (
           <>
@@ -338,6 +422,17 @@ export default function BlastInspector({
                       <span className="mt-0.5 whitespace-nowrap text-[9px] font-bold" style={{ color: containment(activeImpact.risk_score).color }}>
                         {containment(activeImpact.risk_score).label}
                       </span>
+                      <span
+                        data-impact-origin={syncing ? "syncing" : impactOrigin}
+                        className="mt-1 whitespace-nowrap text-[9px] text-slate-400"
+                        title={
+                          impactOrigin === "engine"
+                            ? "Confirmed by the backend engine"
+                            : "Computed instantly in your browser from the parsed graph (same algorithm as the engine)"
+                        }
+                      >
+                        {syncing ? "syncing…" : impactOrigin === "engine" ? "engine ✓" : "in-browser"}
+                      </span>
                     </>
                   ) : (
                     <span className="py-2 text-lg text-slate-300">—</span>
@@ -347,7 +442,12 @@ export default function BlastInspector({
             </section>
 
             {error && (
-              <div role="alert" className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+              <div
+                role={activeImpact ? "status" : "alert"}
+                className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
+                  activeImpact ? "border-amber-200 bg-amber-50 text-amber-900" : "border-rose-200 bg-rose-50 text-rose-800"
+                }`}
+              >
                 <span className="min-w-0 flex-1">{error}</span>
                 <button type="button" onClick={onRetry} className="shrink-0 font-semibold underline">
                   Retry
@@ -406,6 +506,7 @@ export default function BlastInspector({
               focusSeq={focus?.seq ?? 0}
             />
             <ImportsSection outgoing={outgoing} external={node.external_imports ?? []} onSelect={onSelect} onFocusSymbol={onFocusSymbol} />
+            <RefactoringWaves graph={graph} selectedId={node.id} onSelect={onSelect} />
 
             <button
               type="button"

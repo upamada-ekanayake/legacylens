@@ -22,8 +22,9 @@ import {
   type LayoutMode,
   type Point,
 } from "@/lib/graphLayout";
+import { bridgeEdges } from "@/lib/graphAlgo";
 import type { CodeNode, GraphPayload, ImpactReport, ImpactRole, RiskLevel } from "@/lib/types";
-import { IconCycle, IconFilter, IconFit, IconMinus, IconPlus, IconSearch, IconSpinner } from "./icons";
+import { IconBridge, IconCycle, IconFilter, IconFit, IconMinus, IconPlus, IconSearch, IconSpinner, IconX } from "./icons";
 
 export interface GraphFilters {
   showDirect: boolean;
@@ -31,6 +32,8 @@ export interface GraphFilters {
   highlightCycles: boolean;
   dimUnaffected: boolean;
   query: string;
+  /** Emphasize cross-language `calls` edges (TS/JS client ⇄ Python route). */
+  highlightBridges: boolean;
 }
 
 export const DEFAULT_FILTERS: GraphFilters = {
@@ -39,6 +42,7 @@ export const DEFAULT_FILTERS: GraphFilters = {
   highlightCycles: true,
   dimUnaffected: true,
   query: "",
+  highlightBridges: false,
 };
 
 export const ROLE_COLORS = {
@@ -46,6 +50,7 @@ export const ROLE_COLORS = {
   direct: "#f97316",
   transitive: "#eab308",
   cycle: "#e11d48",
+  bridge: "#8b5cf6",
   none: "#cbd5e1",
 } as const;
 
@@ -146,6 +151,11 @@ interface Props {
   onFiltersChange: (filters: GraphFilters) => void;
   onSelect: (id: string) => void;
   onOpenFinder: () => void;
+  /** Emphasize only these files (e.g. a cycle) and fit the view to them. */
+  focusIds: string[] | null;
+  onClearFocus: () => void;
+  /** Trace-bar status while the authoritative engine result is pending, e.g. "Syncing engine…". */
+  syncLabel: string | null;
 }
 
 export default function GraphCanvas({
@@ -159,6 +169,9 @@ export default function GraphCanvas({
   onFiltersChange,
   onSelect,
   onOpenFinder,
+  focusIds,
+  onClearFocus,
+  syncLabel,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 800, h: 600 });
@@ -183,11 +196,31 @@ export default function GraphCanvas({
     [graph, mode, activeImpact],
   );
   const layout = radialLayout ?? dagLayouts[orientation];
+  const focusKey = focusIds?.join("\u0000") ?? "";
   const layoutKey = `${graph.repo_name}|${graph.nodes.length}|${graph.edges.length}|${mode}|${
     mode === "radial" ? (activeImpact?.target_id ?? "") : orientation
-  }`;
-  const fitted = useMemo(() => fitView(layout.bounds, size), [layout.bounds, size]);
+  }|${focusKey}`;
+  const focusSet = useMemo(() => (focusKey ? new Set(focusKey.split("\u0000")) : null), [focusKey]);
+  const fitted = useMemo(() => {
+    if (!focusSet) return fitView(layout.bounds, size);
+    const points = [...layout.positions].filter(([id]) => focusSet.has(id)).map(([, p]) => p);
+    if (!points.length) return fitView(layout.bounds, size);
+    return fitView(
+      {
+        minX: Math.min(...points.map((p) => p.x)),
+        minY: Math.min(...points.map((p) => p.y)),
+        maxX: Math.max(...points.map((p) => p.x)) + NODE_W,
+        maxY: Math.max(...points.map((p) => p.y)) + NODE_H,
+      },
+      size,
+    );
+  }, [layout, size, focusSet]);
   const view = manual && manual.key === layoutKey ? manual.view : fitted;
+
+  const bridges = useMemo(() => bridgeEdges(graph), [graph]);
+  const bridgeKeys = useMemo(() => new Set(bridges.map((e) => `${e.source}\u0000${e.target}`)), [bridges]);
+  const bridgeEnds = useMemo(() => new Set(bridges.flatMap((e) => [e.source, e.target])), [bridges]);
+  const showBridges = filters.highlightBridges && bridges.length > 0;
 
   // Latest values for the native (non-passive) wheel listener.
   const latest = useRef({ view, layoutKey });
@@ -286,7 +319,9 @@ export default function GraphCanvas({
   };
   const hasSelection = Boolean(selectedId);
   const nodeOpacity = (node: CodeNode, role: ImpactRole) => {
+    if (focusSet) return focusSet.has(node.id) ? 1 : 0.15;
     if (query && !node.id.toLowerCase().includes(query)) return 0.25;
+    if (showBridges) return bridgeEnds.has(node.id) || role === "seed" ? 1 : 0.3;
     if (hasSelection && activeImpact && filters.dimUnaffected && role === "none") return 0.35;
     return 1;
   };
@@ -390,6 +425,34 @@ export default function GraphCanvas({
           </span>
         )}
 
+        {bridges.length > 0 && (
+          <button
+            type="button"
+            onClick={() => onFiltersChange({ ...filters, highlightBridges: !filters.highlightBridges })}
+            aria-pressed={filters.highlightBridges}
+            title={`${bridges.length} cross-language bridge${bridges.length === 1 ? "" : "s"}: TS/JS fetch calls matched to Python routes. Click to ${
+              filters.highlightBridges ? "stop highlighting" : "highlight them"
+            }.`}
+            className={`flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-xs font-medium leading-none ${
+              filters.highlightBridges ? "border-violet-400 bg-violet-100 text-violet-800" : "border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100"
+            }`}
+          >
+            <IconBridge size={12} />
+            {bridges.length} {bridges.length === 1 ? "bridge" : "bridges"}
+          </button>
+        )}
+
+        {focusSet && (
+          <button
+            type="button"
+            onClick={onClearFocus}
+            title="Show the whole graph again"
+            className="flex h-6 shrink-0 items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 text-xs font-medium leading-none text-rose-700 hover:bg-rose-100"
+          >
+            Focused: {focusSet.size} files <IconX size={11} />
+          </button>
+        )}
+
         <div className="ml-auto flex items-center gap-1">
           <span className="mr-1 hidden w-10 text-right text-[11px] tabular-nums text-slate-400 2xl:inline">
             {Math.round(view.k * 100)}%
@@ -415,9 +478,13 @@ export default function GraphCanvas({
             <code className="min-w-0 truncate rounded bg-sky-50 px-1.5 py-0.5 font-mono text-sky-700" title={selectedId}>
               {selectedId}
             </code>
-            {loadingId === selectedId && (
-              <span className="flex shrink-0 items-center gap-1 text-slate-400">
-                <IconSpinner size={12} /> tracing…
+            {syncLabel && (
+              <span
+                className="flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500"
+                role="status"
+                title="Blast radius shown from the in-browser analysis; confirming with the backend engine"
+              >
+                <IconSpinner size={11} /> {syncLabel}
               </span>
             )}
             {activeImpact && (
@@ -428,7 +495,14 @@ export default function GraphCanvas({
             )}
           </>
         ) : (
-          <span className="truncate text-slate-500">Click any file to trace its blast radius. Drag to pan, scroll to zoom.</span>
+          <>
+            <span className="min-w-0 truncate text-slate-500">Click any file to trace its blast radius. Drag to pan, scroll to zoom.</span>
+            {syncLabel && (
+              <span className="ml-auto flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500" role="status">
+                <IconSpinner size={11} /> {syncLabel}
+              </span>
+            )}
+          </>
         )}
       </div>
 
@@ -437,7 +511,8 @@ export default function GraphCanvas({
         ref={containerRef}
         className="relative min-h-0 flex-1 overflow-hidden"
         style={{
-          backgroundImage: "radial-gradient(circle, #cbd5e1 1px, transparent 1px)",
+          backgroundColor: "var(--ll-canvas)",
+          backgroundImage: "radial-gradient(circle, var(--ll-dot) 1px, transparent 1px)",
           backgroundSize: "20px 20px",
         }}
       >
@@ -451,7 +526,7 @@ export default function GraphCanvas({
           aria-label={`Dependency graph of ${graph.repo_name}`}
         >
           <defs>
-            {(["none", "direct", "transitive", "cycle"] as const).map((k) => (
+            {(["none", "direct", "transitive", "cycle", "bridge"] as const).map((k) => (
               <marker
                 key={k}
                 id={`ll-arrow-${k}`}
@@ -462,7 +537,7 @@ export default function GraphCanvas({
                 markerHeight="7"
                 orient="auto"
               >
-                <path d="M 0 0 L 10 5 L 0 10 z" fill={k === "none" ? "#94a3b8" : ROLE_COLORS[k]} />
+                <path d="M 0 0 L 10 5 L 0 10 z" style={{ fill: k === "none" ? "var(--ll-edge)" : ROLE_COLORS[k] }} />
               </marker>
             ))}
           </defs>
@@ -481,27 +556,34 @@ export default function GraphCanvas({
                 filters.highlightCycles &&
                 groups.has(edge.source) &&
                 groups.get(edge.source) === groups.get(edge.target);
-              const kind: "none" | "direct" | "transitive" | "cycle" = onPath
-                ? (rs as "direct" | "transitive")
-                : inCycle
-                  ? "cycle"
-                  : "none";
-              const dim =
-                (hasSelection && activeImpact !== null && filters.dimUnaffected && !onPath && !inCycle) ||
-                (query !== "" && !edge.source.toLowerCase().includes(query) && !edge.target.toLowerCase().includes(query));
               const key = edgeKey(edge.source, edge.target);
+              const isBridge = showBridges && bridgeKeys.has(key);
+              const kind: "none" | "direct" | "transitive" | "cycle" | "bridge" = isBridge
+                ? "bridge"
+                : onPath
+                  ? (rs as "direct" | "transitive")
+                  : inCycle
+                    ? "cycle"
+                    : "none";
+              const inFocus = focusSet ? focusSet.has(edge.source) && focusSet.has(edge.target) : true;
+              const dim =
+                !inFocus ||
+                (showBridges && !isBridge) ||
+                (!showBridges && hasSelection && activeImpact !== null && filters.dimUnaffected && !onPath && !inCycle) ||
+                (query !== "" && !edge.source.toLowerCase().includes(query) && !edge.target.toLowerCase().includes(query));
               const focused = edgeCard?.key === key;
               return (
                 <g key={`${edge.source}->${edge.target}`}>
                   <path
                     data-edge={`${edge.source}->${edge.target}`}
+                    data-bridge={isBridge ? "true" : undefined}
                     d={d}
                     fill="none"
-                    stroke={kind === "none" ? (focused ? "#475569" : "#94a3b8") : ROLE_COLORS[kind]}
-                    strokeWidth={(onPath ? 2.2 : 1.4) + (focused ? 1.4 : 0)}
-                    strokeDasharray={kind === "cycle" ? "6 4" : edge.relation === "calls" ? "2 3" : undefined}
+                    style={{ stroke: kind === "none" ? (focused ? "var(--ll-edge-focus)" : "var(--ll-edge)") : ROLE_COLORS[kind] }}
+                    strokeWidth={(isBridge ? 2.8 : onPath ? 2.2 : 1.4) + (focused ? 1.4 : 0)}
+                    strokeDasharray={kind === "cycle" ? "6 4" : edge.relation === "calls" && !isBridge ? "2 3" : undefined}
                     markerEnd={`url(#ll-arrow-${kind})`}
-                    opacity={focused ? 1 : dim ? 0.2 : 0.9}
+                    opacity={focused ? 1 : dim ? (focusSet ? 0.08 : 0.2) : 0.9}
                     pointerEvents="none"
                   />
                   {/* wide invisible hit area: the drawn line is too thin to hover */}
@@ -526,7 +608,15 @@ export default function GraphCanvas({
               if (!p) return null;
               const role = roleOf(node.id);
               const inCycle = filters.highlightCycles && groups.has(node.id);
-              const stroke = role === "none" ? (inCycle ? ROLE_COLORS.cycle : "#cbd5e1") : ROLE_COLORS[role];
+              const bridgeEnd = showBridges && bridgeEnds.has(node.id) && role === "none";
+              const stroke =
+                role === "none"
+                  ? bridgeEnd
+                    ? ROLE_COLORS.bridge
+                    : inCycle
+                      ? ROLE_COLORS.cycle
+                      : "var(--ll-node-border)"
+                  : ROLE_COLORS[role];
               const badge = role === "seed" ? "SEED" : role === "direct" ? "L1" : role === "transitive" ? "L2+" : null;
               return (
                 <g
@@ -574,9 +664,20 @@ export default function GraphCanvas({
                     width={NODE_W}
                     height={NODE_H}
                     rx={8}
-                    fill={role === "seed" ? "#f0f9ff" : role === "direct" ? "#fff7ed" : role === "transitive" ? "#fefce8" : "#ffffff"}
-                    stroke={stroke}
-                    strokeWidth={role === "none" ? 1 : 2}
+                    style={{
+                      fill:
+                        role === "seed"
+                          ? "var(--ll-seed-fill)"
+                          : role === "direct"
+                            ? "var(--ll-direct-fill)"
+                            : role === "transitive"
+                              ? "var(--ll-transitive-fill)"
+                              : bridgeEnd
+                                ? "var(--ll-bridge-fill)"
+                                : "var(--ll-node)",
+                      stroke,
+                    }}
+                    strokeWidth={role === "none" && !bridgeEnd ? 1 : 2}
                   />
                   <rect x={0} y={10} width={3} height={NODE_H - 20} rx={1.5} fill={RISK_COLORS[node.risk_level]} />
                   <text x={12} y={21} className="fill-slate-900 font-mono text-[12px] font-semibold">
@@ -589,7 +690,7 @@ export default function GraphCanvas({
                   </text>
                   {badge && (
                     <g transform={`translate(${NODE_W - (badge.length * 6 + 14)} 8)`}>
-                      <rect width={badge.length * 6 + 8} height={15} rx={4} fill={stroke} />
+                      <rect width={badge.length * 6 + 8} height={15} rx={4} style={{ fill: stroke }} />
                       <text x={4} y={11} className="fill-white font-mono text-[9px] font-bold">
                         {badge}
                       </text>
@@ -630,6 +731,7 @@ export default function GraphCanvas({
         <Legend color={ROLE_COLORS.direct} label="Direct impact (L1)" />
         <Legend color={ROLE_COLORS.transitive} label="Transitive impact (L2+)" />
         {graph.cycles.length > 0 && <Legend color={ROLE_COLORS.cycle} label="Circular dependency" dashed />}
+        {bridges.length > 0 && <Legend color={ROLE_COLORS.bridge} label="Cross-language bridge (HTTP)" />}
         <span className="flex items-center gap-1 whitespace-nowrap">
           <span className="font-mono text-slate-400">A → B</span> A imports B
         </span>
@@ -764,6 +866,7 @@ export function FilterChecks({
     ["showTransitive", "Transitive (L2+)", "accent-yellow-500"],
     ["highlightCycles", "Highlight cycles", "accent-rose-600"],
     ["dimUnaffected", "Dim unaffected files", "accent-sky-600"],
+    ["highlightBridges", "Cross-language bridges", "accent-violet-600"],
   ];
   return (
     <div className="space-y-1.5">

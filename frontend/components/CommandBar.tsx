@@ -1,8 +1,9 @@
 "use client";
 
-import type { FormEvent } from "react";
+import { useSyncExternalStore, type FormEvent } from "react";
+import { getTheme, setTheme, subscribeTheme, type Theme } from "@/lib/theme";
 import type { GraphPayload } from "@/lib/types";
-import { IconBolt, IconCycle, IconGit, IconLogo, IconRadar, IconSparkle, IconSpinner } from "./icons";
+import { IconBolt, IconCycle, IconGit, IconLogo, IconMoon, IconRadar, IconSparkle, IconSpinner, IconSun } from "./icons";
 
 interface Props {
   repoUrl: string;
@@ -14,6 +15,24 @@ interface Props {
   aiState: "checking" | "available" | "unavailable" | "offline";
   aiLabel: string | null;
   onOpenAi: () => void;
+}
+
+function ThemeToggle() {
+  const theme = useSyncExternalStore(subscribeTheme, getTheme, () => "daylight" as Theme);
+  const next: Theme = theme === "midnight" ? "daylight" : "midnight";
+  const label = theme === "midnight" ? "Midnight Lab" : "Daylight";
+  return (
+    <button
+      type="button"
+      onClick={() => setTheme(next)}
+      aria-label={`Theme: ${label}. Switch to ${next === "midnight" ? "Midnight Lab" : "Daylight"}`}
+      title={`Switch to ${next === "midnight" ? "Midnight Lab (dark)" : "Daylight (light)"}`}
+      className="flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 px-2.5 text-xs font-medium leading-none text-slate-600 hover:bg-slate-50"
+    >
+      {theme === "midnight" ? <IconMoon size={14} /> : <IconSun size={14} />}
+      <span className="hidden min-[1600px]:inline">{label}</span>
+    </button>
+  );
 }
 
 export default function CommandBar({
@@ -118,6 +137,8 @@ export default function CommandBar({
         <IconSparkle size={14} />
         {aiState === "available" ? "Ask AI" : aiState === "checking" ? "AI…" : "AI offline"}
       </button>
+
+      <ThemeToggle />
     </header>
   );
 }

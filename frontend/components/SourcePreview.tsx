@@ -53,15 +53,15 @@ export default function SourcePreview({ node, open, onToggle, highlightLine, foc
           </p>
         ) : (
           <>
-            <div ref={scroller} className="relative max-h-80 overflow-auto border-t border-slate-200 bg-slate-950 py-1" role="region" aria-label={`Source of ${node.path}`}>
-              <pre className="min-w-max font-mono text-[11px] leading-[18px] text-slate-200">
+            <div ref={scroller} className="relative max-h-80 overflow-auto border-t border-slate-200 bg-[#0b1120] py-1" role="region" aria-label={`Source of ${node.path}`}>
+              <pre className="min-w-max font-mono text-[11px] leading-[18px] text-[#e2e8f0]">
                 {lines.map((text, i) => {
                   const n = i + 1;
                   const hit = n === highlightLine;
                   return (
                     <div key={n} data-line={n} className={`flex pr-4 ${hit ? "bg-amber-400/20 ring-1 ring-inset ring-amber-400/60" : ""}`}>
                       <span
-                        className={`sticky left-0 shrink-0 select-none bg-slate-950 pl-3 pr-3 text-right ${hit ? "text-amber-300" : "text-slate-500"}`}
+                        className={`sticky left-0 shrink-0 select-none bg-[#0b1120] pl-3 pr-3 text-right ${hit ? "text-[#fcd34d]" : "text-slate-500"}`}
                         style={{ width: `${gutter + 2.5}ch` }}
                       >
                         {n}
