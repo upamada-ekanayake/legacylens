@@ -40,6 +40,12 @@ Source of truth: `backend/app/models.py`; mirrored in `frontend/lib/types.ts`. N
 - Ingestion: repo metadata → Git Trees API (one call) → raw.githubusercontent.com bodies; Contents API walk if Trees is unavailable. 404/private, rate-limit (403/429), empty repo (409), unknown ref, and 10 s timeout each map to an actionable message.
 - Caches (in-process TTL + LRU, `backend/app/cache.py`): analyses for `ANALYZE_CACHE_TTL_SECONDS` (default 300, 32 entries); successful AI answers for `ASK_CACHE_TTL_SECONDS` (default 300, 128 entries) keyed by question + provider + exact graph facts. Failed and deterministic-fallback answers are never cached, so the next request retries the live LLM. Impact is pure in-memory computation (milliseconds), so it is not cached.
 - The bundled sample is real source parsed once per process (no network), so it works offline and during rate limits.
+- Instant first paint / cold-start resilience (frontend):
+  - `frontend/lib/sample-graph.json` is the parser's sample output, written by `python -m app.export_sample`. `tests/test_frontend_snapshot.py` fails on any drift. It initializes the workbench state, so the graph is in the prerendered HTML.
+  - `frontend/lib/graphAlgo.ts` ports `compute_blast_radius` (same BFS, risk formula, code-point sort, notes text). Selection shows that result in 0 ms, then adopts the engine's `POST /api/impact` result.
+  - `withWakeRetry` retries 502/503/504/network errors with back-off (about 45 s, covering a free-tier cold start) and surfaces "Syncing engine…" instead of blocking.
+  - The same module computes refactoring waves (topological levels over the cycle-condensed graph), the shortest cycle path, cycle-break plans (single imports whose removal leaves no cycle, else a greedy cut set, each verified by re-running SCC detection), symbol/route-level what-if impact, and cross-language bridges (`calls` edges between Python and TS/JS files).
+- Theme: "Midnight Lab" sets `html.midnight`, which mirrors the Tailwind v4 palette variables (50↔950 …) plus semantic SVG variables (`--ll-*`). The choice is stored in `localStorage` and applied by an inline head script before first paint.
 - Return structured fallback responses rather than unhandled 500s when external services fail.
 
 ## 5. Deployment Targets

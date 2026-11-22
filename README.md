@@ -30,6 +30,17 @@ Grep and IDE "find usages" answer these one symbol at a time. LegacyLens answers
 - **Shows the source.** Clicking a symbol, a "uses" chip or an AI citation opens a line-numbered source preview with the line highlighted.
 - **Answers questions with three agents.** Architecture and Dependency agents read a fact sheet built from the parsed graph in parallel, then a Narrative agent writes the answer. Cited files are checked against the graph, so an invented path never appears as a link. A safe refactoring order is computed from the graph and handed to the agents as a fact.
 - **Keeps answering when the AI provider doesn't.** On a 429, quota, timeout or 5xx, `/api/ask` returns a deterministic answer built from the graph (blast radius with symbol usage, cycles, refactoring order), labeled "graph-only fallback". It's never cached, so the next question retries the LLM.
+- **Interactive at first paint, even on a sleeping free-tier backend.**
+  - The sample graph is bundled into the prerendered page. `backend/tests/test_frontend_snapshot.py` checks that this snapshot is exactly the parser's current output.
+  - Clicking a file computes its blast radius in the browser in 0 ms, using the same algorithm as the engine (verified to match for every sample file), then confirms with `POST /api/impact` in the background.
+  - 502/503/timeouts retry quietly behind a "Syncing engine…" pill instead of blocking the UI.
+- **Simulates changes and breaks cycles.**
+  - The What-if simulator shows which files reference a specific symbol or HTTP route, and which files import the file but never touch it.
+  - The Cycle Breaker shows the loop path (A → B → … → A) and the imports whose removal breaks it, each verified by re-running cycle detection. It can also focus the cycle on the graph.
+- **Shows the polyglot seams.**
+  - "Cross-language bridges" highlights TS/JS → Python HTTP edges.
+  - "Safe Refactoring Waves" groups files into dependency-first waves of parallel PRs, with each cycle as one step.
+  - "Midnight Lab" switches to a dark theme with high contrast.
 - **Finds and explains fast.**
   - Press `/` or `Ctrl+K` to search every file and parsed symbol, then jump straight to its blast radius and source line.
   - Hover or click a graph edge to see what it carries: imported symbols, cross-language HTTP routes, or a circular dependency.
@@ -92,7 +103,7 @@ cp .env.example .env.local      # Windows: copy .env.example .env.local
 npm run dev
 ```
 
-The sample loads automatically. Click `backend/auth.py`, then try the **requests** or **ky** preset to analyze a real GitHub repo. Analyses can be shared as links: `http://localhost:3000/?repo=https://github.com/psf/requests`.
+The sample loads automatically. If you change the parser or the sample source, regenerate the bundled snapshot with `cd backend && python -m app.export_sample`; the drift test fails until you do. Click `backend/auth.py`, then try the **requests** or **ky** preset to analyze a real GitHub repo. Analyses can be shared as links: `http://localhost:3000/?repo=https://github.com/psf/requests`.
 
 Run the checks:
 

@@ -33,6 +33,7 @@
   - [x] Polish: source preview with symbol/citation line jumps, clickable AI citations, demo presets (sample, `psf/requests`, `sindresorhus/ky`), AI diagnostic chips, computed refactoring order, README.
   - [x] Live-verify a real `/api/ask` answer with the configured LLM key.
   - [x] Reliability: deterministic graph-grounded fallback on LLM 429/quota/timeout/5xx (never cached); quick finder (`/`, `Ctrl+K`); edge relationship cards; mutual-import edges no longer overlap.
+  - [x] Instant first paint (bundled, drift-tested sample snapshot), optimistic in-browser blast radius with background engine sync and cold-start retries, What-if simulator (symbol/route + Cycle Breaker), cross-language bridges, refactoring waves, Midnight Lab theme.
   - [ ] Deploy backend to Render/Railway (`CORS_ORIGINS`, LLM key, optional `GITHUB_TOKEN`); confirm `/health`.
   - [ ] Deploy frontend to Vercel with `NEXT_PUBLIC_API_URL` set before build; smoke-test sample, a real repo URL, impact and ask.
   - [ ] Record < 3 min YouTube demo (sample → click `auth.py` → symbols/usage → Copy Markdown → ask AI → real repo URL).
