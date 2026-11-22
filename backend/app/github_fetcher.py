@@ -1,41 +1,85 @@
+"""GitHub ingestion without `git clone`.
+
+Primary path: Git Trees API (`/git/trees/{ref}?recursive=1`): one listing call for the whole repo,
+then file bodies from raw.githubusercontent.com (not counted against the REST rate limit).
+Fallback: breadth-first Contents API walk, used when the Trees API is unavailable.
+Results are cached in memory for ANALYZE_CACHE_TTL_SECONDS (default 300).
+"""
+
 import asyncio
 import os
 import re
 from collections import deque
+from dataclasses import dataclass
+from typing import Optional
+from urllib.parse import quote
 
 import httpx
 
+from .cache import TTLCache
 from .models import GraphPayload
 from .parser import build_graph, is_supported
 
 API_ROOT = "https://api.github.com"
+RAW_ROOT = "https://raw.githubusercontent.com"
 NO_SOURCE_MESSAGE = "No supported source files found (.py, .ts, .js). Try the sample project."
 SKIP_DIRS = {
     ".git", "node_modules", "vendor", "dist", "build", "__pycache__",
-    ".venv", "venv", "env", ".next", "coverage", "site-packages",
+    ".venv", "venv", "env", ".next", "coverage", "site-packages", ".tox", ".mypy_cache",
 }
+SKIP_SUFFIXES = (".min.js", ".bundle.js")
 MAX_FILE_BYTES = 200_000
 TOTAL_TIMEOUT_SECONDS = 10.0
+CACHE_TTL_SECONDS = float(os.getenv("ANALYZE_CACHE_TTL_SECONDS", "300"))
 
 _REPO_URL = re.compile(
-    r"^https?://(?:www\.)?github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?(?:/.*)?/?$"
+    r"^(?:https?://)?(?:www\.)?github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?"
+    r"(?:/(?:tree|blob)/(?P<ref>[^/?#]+))?(?:[/?#].*)?$"
 )
+
+_cache: TTLCache[tuple[str, str, str], GraphPayload] = TTLCache(maxsize=32, ttl_seconds=CACHE_TTL_SECONDS)
 
 
 class FetchError(Exception):
     """User-facing ingestion error (maps to HTTP 400)."""
 
 
-def parse_repo_url(url: str) -> tuple[str, str]:
+class _TreesUnavailable(Exception):
+    """Trees API could not be used; fall back to the Contents API."""
+
+
+@dataclass(frozen=True)
+class RepoRef:
+    owner: str
+    repo: str
+    ref: Optional[str] = None  # branch/tag from a /tree/<ref> URL; None = default branch
+
+
+@dataclass(frozen=True)
+class _FileEntry:
+    path: str
+    download_url: str
+
+
+def parse_repo_ref(url: str) -> RepoRef:
     match = _REPO_URL.match(url.strip())
     if not match:
         raise FetchError("Invalid GitHub URL. Use the form https://github.com/<owner>/<repo>.")
-    return match.group("owner"), match.group("repo")
+    return RepoRef(match.group("owner"), match.group("repo"), match.group("ref"))
+
+
+def parse_repo_url(url: str) -> tuple[str, str]:
+    ref = parse_repo_ref(url)
+    return ref.owner, ref.repo
+
+
+def clear_cache() -> None:
+    _cache.clear()
 
 
 def _headers() -> dict[str, str]:
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "legacylens"}
-    token = os.getenv("GITHUB_TOKEN")
+    token = os.getenv("GITHUB_TOKEN", "").strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
     return headers
@@ -47,21 +91,89 @@ def _raise_for_status(response: httpx.Response, owner: str, repo: str) -> None:
     if response.status_code == 404:
         raise FetchError(f"Repository {owner}/{repo} was not found or is private. Only public repos are supported.")
     if response.status_code in (403, 429):
-        raise FetchError("GitHub API rate limit reached. Try again later or use the sample project.")
+        raise FetchError("GitHub API rate limit reached. Try again later, set GITHUB_TOKEN, or use the sample project.")
     raise FetchError(f"GitHub returned an unexpected status ({response.status_code}). Try the sample project.")
 
 
-async def _list_source_files(
-    client: httpx.AsyncClient, owner: str, repo: str, max_files: int, max_depth: int
-) -> tuple[list[dict], bool]:
-    """Breadth-first directory walk. Returns (file entries, truncated). Stops once max_files + 1 are seen."""
-    found: list[dict] = []
+def _wanted(path: str, max_depth: int) -> bool:
+    parts = path.split("/")
+    return (
+        is_supported(path)
+        and not path.lower().endswith(SKIP_SUFFIXES)
+        and len(parts) - 1 <= max_depth
+        and not any(part in SKIP_DIRS for part in parts[:-1])
+    )
+
+
+def _breadth_first(paths: list[str]) -> list[str]:
+    return sorted(paths, key=lambda p: (p.count("/"), p))
+
+
+async def _default_branch(client: httpx.AsyncClient, ref: RepoRef) -> Optional[str]:
+    response = await client.get(f"{API_ROOT}/repos/{ref.owner}/{ref.repo}")
+    _raise_for_status(response, ref.owner, ref.repo)
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    branch = data.get("default_branch") if isinstance(data, dict) else None
+    return branch if isinstance(branch, str) and branch else None
+
+
+async def _list_via_trees(
+    client: httpx.AsyncClient, ref: RepoRef, branch: str, max_files: int, max_depth: int
+) -> tuple[list[_FileEntry], bool, bool]:
+    """Return (entries, truncated_by_cap, listing_incomplete)."""
+    try:
+        response = await client.get(
+            f"{API_ROOT}/repos/{ref.owner}/{ref.repo}/git/trees/{quote(branch, safe='')}", params={"recursive": "1"}
+        )
+    except httpx.HTTPError as exc:
+        raise _TreesUnavailable(str(exc)) from exc
+    if response.status_code == 409:  # "Git Repository is empty."
+        raise FetchError(NO_SOURCE_MESSAGE)
+    if response.status_code in (403, 429):
+        _raise_for_status(response, ref.owner, ref.repo)
+    if response.status_code == 404 and ref.ref:
+        raise FetchError(f"Branch or tag '{ref.ref}' was not found in {ref.owner}/{ref.repo}.")
+    if response.status_code != 200:
+        raise _TreesUnavailable(f"status {response.status_code}")
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise _TreesUnavailable("invalid JSON") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("tree"), list):
+        raise _TreesUnavailable("unexpected payload")
+
+    paths = [
+        item["path"]
+        for item in data["tree"]
+        if isinstance(item, dict)
+        and item.get("type") == "blob"
+        and isinstance(item.get("path"), str)
+        and int(item.get("size") or 0) <= MAX_FILE_BYTES
+        and _wanted(item["path"], max_depth)
+    ]
+    ordered = _breadth_first(paths)
+    entries = [
+        _FileEntry(p, f"{RAW_ROOT}/{ref.owner}/{ref.repo}/{quote(branch, safe='')}/{quote(p)}")
+        for p in ordered[:max_files]
+    ]
+    return entries, len(ordered) > max_files, bool(data.get("truncated"))
+
+
+async def _list_via_contents(
+    client: httpx.AsyncClient, ref: RepoRef, branch: Optional[str], max_files: int, max_depth: int
+) -> tuple[list[_FileEntry], bool]:
+    """Breadth-first Contents API walk. Stops once max_files + 1 are seen."""
+    found: list[_FileEntry] = []
     queue: deque[tuple[str, int]] = deque([("", 0)])
+    params = {"ref": branch} if branch else None
     while queue:
         directory, depth = queue.popleft()
-        url = f"{API_ROOT}/repos/{owner}/{repo}/contents/{directory}".rstrip("/")
-        response = await client.get(url)
-        _raise_for_status(response, owner, repo)
+        url = f"{API_ROOT}/repos/{ref.owner}/{ref.repo}/contents/{quote(directory)}".rstrip("/")
+        response = await client.get(url, params=params)
+        _raise_for_status(response, ref.owner, ref.repo)
         entries = response.json()
         if not isinstance(entries, list):
             continue
@@ -70,29 +182,42 @@ async def _list_source_files(
             if kind == "dir":
                 if entry.get("name") not in SKIP_DIRS and depth < max_depth:
                     queue.append((path, depth + 1))
-            elif kind == "file" and is_supported(path) and entry.get("size", 0) <= MAX_FILE_BYTES:
-                if entry.get("download_url"):
-                    found.append(entry)
-                    if len(found) > max_files:
-                        return found[:max_files], True
+            elif (
+                kind == "file"
+                and entry.get("download_url")
+                and entry.get("size", 0) <= MAX_FILE_BYTES
+                and _wanted(path, max_depth)
+            ):
+                found.append(_FileEntry(path, entry["download_url"]))
+                if len(found) > max_files:
+                    return found[:max_files], True
     return found, False
 
 
-async def _download(client: httpx.AsyncClient, sem: asyncio.Semaphore, entry: dict) -> tuple[str, str | None]:
+async def _download(client: httpx.AsyncClient, sem: asyncio.Semaphore, entry: _FileEntry) -> tuple[str, Optional[str]]:
     async with sem:
         try:
-            response = await client.get(entry["download_url"])
+            response = await client.get(entry.download_url)
             if response.status_code == 200:
-                return entry["path"], response.text
+                return entry.path, response.text
         except httpx.HTTPError:
             pass
-    return entry["path"], None
+    return entry.path, None
 
 
-async def _fetch(repo_url: str, max_files: int, max_depth: int) -> GraphPayload:
-    owner, repo = parse_repo_url(repo_url)
+async def _fetch(ref: RepoRef, max_files: int, max_depth: int) -> GraphPayload:
+    warnings: list[str] = []
     async with httpx.AsyncClient(headers=_headers(), timeout=8.0, follow_redirects=True) as client:
-        entries, truncated = await _list_source_files(client, owner, repo, max_files, max_depth)
+        branch = ref.ref or await _default_branch(client, ref)
+        ingestion = "git-trees"
+        listing_incomplete = False
+        try:
+            entries, truncated, listing_incomplete = await _list_via_trees(
+                client, ref, branch or "HEAD", max_files, max_depth
+            )
+        except _TreesUnavailable:
+            ingestion = "contents"
+            entries, truncated = await _list_via_contents(client, ref, branch, max_files, max_depth)
         if not entries:
             raise FetchError(NO_SOURCE_MESSAGE)
         sem = asyncio.Semaphore(10)
@@ -101,6 +226,11 @@ async def _fetch(repo_url: str, max_files: int, max_depth: int) -> GraphPayload:
     files = {path: text for path, text in results if text is not None}
     if not files:
         raise FetchError("Could not download any source files from GitHub. Try the sample project.")
+    failed = len(entries) - len(files)
+    if failed:
+        warnings.append(f"{failed} of {len(entries)} files could not be downloaded and were skipped.")
+    if listing_incomplete:
+        warnings.append("GitHub returned a partial file listing for this very large repository.")
 
     nodes, edges, cycles = build_graph(files)
     notice = (
@@ -111,20 +241,30 @@ async def _fetch(repo_url: str, max_files: int, max_depth: int) -> GraphPayload:
     )
     return GraphPayload(
         source_type="github",
-        repo_name=f"{owner}/{repo}",
+        repo_name=f"{ref.owner}/{ref.repo}",
         truncated=truncated,
         truncation_notice=notice,
         nodes=nodes,
         edges=edges,
         cycles=cycles,
+        ingestion=ingestion,  # type: ignore[arg-type]
+        ref=branch,
+        warnings=warnings,
     )
 
 
 async def fetch_github_graph(repo_url: str, max_files: int = 50, max_depth: int = 4) -> GraphPayload:
-    """Fetch via the GitHub Contents API (no git clone) and build the graph within a 10s budget."""
+    """Analyze a public GitHub repo within a 10s budget; repeated calls within the TTL are served from memory."""
+    ref = parse_repo_ref(repo_url)
+    key = (ref.owner.lower(), ref.repo.lower(), ref.ref or "")
+    hit = _cache.get(key)
+    if hit is not None:
+        return hit.model_copy(deep=True, update={"cached": True})
     try:
-        return await asyncio.wait_for(_fetch(repo_url, max_files, max_depth), timeout=TOTAL_TIMEOUT_SECONDS)
+        graph = await asyncio.wait_for(_fetch(ref, max_files, max_depth), timeout=TOTAL_TIMEOUT_SECONDS)
     except asyncio.TimeoutError as exc:
         raise FetchError("GitHub fetch timed out. Try a smaller repo or use the sample project.") from exc
     except httpx.HTTPError as exc:
         raise FetchError("Could not reach GitHub. Check your connection or use the sample project.") from exc
+    _cache.set(key, graph.model_copy(deep=True))
+    return graph

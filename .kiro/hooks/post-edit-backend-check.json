@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Post-edit backend check",
+      "trigger": "PostFileSave",
+      "description": "After a backend Python file is saved, run the backend pytest suite (live LLM test excluded) and record the result so failures surface on the next prompt.",
+      "matcher": "backend[\\\\/](app|tests)[\\\\/].*\\.py$",
+      "action": {
+        "type": "command",
+        "command": "python .kiro/hooks/scripts/legacylens_checks.py backend",
+        "timeout": 300
+      }
+    }
+  ]
+}

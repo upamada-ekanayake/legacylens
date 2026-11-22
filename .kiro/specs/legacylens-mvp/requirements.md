@@ -8,10 +8,10 @@ Developers onboarding onto unfamiliar or legacy repositories struggle to underst
 ### US-1: Repository / Codebase Ingestion
 - **As a** developer, **I want to** provide a public GitHub repository URL (or load a built-in sample) **so that** I can analyze a codebase quickly and reliably.
 - **Acceptance Criteria:**
-  - Accepts a valid public GitHub repository URL and fetches supported source files (`.py`, `.ts`, `.js`) using the **GitHub Contents API** (no `git clone`). Caps ingestion at **50 source files**; if more exist, the first 50 (breadth-first) are used and a notice is shown.
+  - Accepts a valid public GitHub repository URL (with or without `https://`, `.git`, or a `/tree/<branch>` suffix) and fetches supported source files (`.py`, `.ts`, `.js`) via the **GitHub Git Trees API** (`/git/trees/{ref}?recursive=1`), falling back to the **Contents API** if the Trees API is unavailable (no `git clone`). Caps ingestion at **50 source files**; if more exist, the first 50 (breadth-first) are used and a notice is shown.
   - Directory traversal depth is capped at **4** (root = 0), and ingestion is capped at **50 files**, to prevent runaway graphs on large repos.
-  - Returns a parsed graph within **10 seconds** for repos at or under 50 supported files.
-  - A **"Load Sample"** button loads a bundled Python + TypeScript multi-file project. The backend returns a pre-computed graph without any network call, completing in **under 2 seconds**.
+  - Returns a parsed graph within **10 seconds** for repos at or under 50 supported files. Re-analyzing the same repo within **5 minutes** is served from an in-memory cache with no GitHub calls, and the UI marks it as cached.
+  - The bundled Python + TypeScript sample **loads automatically on first visit** (unless a `?repo=` link is opened) and via the **"Load Sample"** button, with no network call, completing in **under 2 seconds**. Its graph comes from running the real parser over bundled source files.
   - Rejects invalid, private, or unreachable URLs with a clear, actionable error message.
   - If the fetched repo contains **no supported source files**, displays: *"No supported source files found (.py, .ts, .js). Try the sample project."*
 
@@ -21,6 +21,9 @@ Developers onboarding onto unfamiliar or legacy repositories struggle to underst
   - Builds a directed dependency graph of files, functions/classes, and imports/references.
   - Clicking a graph node sends `target_id` to `POST /api/impact`; the response renders within **3 seconds**, highlighting **direct dependents in orange** and **transitive dependents in yellow**.
   - Circular imports are handled without infinite loops; cycles are rendered with a **visual cycle indicator** (e.g. a dashed self-loop or badge on the node).
+  - For the selected file the inspector lists its **parsed top-level symbols** (functions, classes, constants, TS interfaces/types/enums, HTTP routes) with real source line numbers, its in-repo and external imports, and **which of its symbols each direct dependent references**. Symbol references are only shown when the name is actually defined in the target file. Line counts, blame or call-site metrics that are not read from source are never shown.
+  - A frontend `fetch`/`axios` call whose literal path matches a Python (FastAPI/Flask) or Express route defined in another file creates a `calls` edge labeled with the route (e.g. `POST /api/checkout`).
+  - **Copy Markdown report** copies a PR/issue-ready blast-radius summary (risk score, direct dependents with referenced symbols, transitive dependents, cycles, review checklist) alongside SARIF and JSON export.
   - Clearly distinguishes observed code links from AI-inferred explanations.
 
 ### US-3: Interactive Architecture Diagram
@@ -40,6 +43,7 @@ Developers onboarding onto unfamiliar or legacy repositories struggle to underst
 
 ## 3. Non-Functional & Hackathon Constraints
 - Must keep `.kiro/` committed in the public GitHub repository (never in `.gitignore`).
-- Must avoid hardcoding secrets or API keys in source files or commits.
+- Must avoid hardcoding secrets or API keys in source files or commits (enforced by the `pre-push-release-gate` Kiro hook).
+- Header and toolbar controls never wrap or clip at desktop/laptop widths from 1024 to 1920 px.
 - Must run cleanly in local development and be deployable for live demo access.
 - **Deployment targets:** FastAPI backend on **Railway or Render** (free tier, no Docker required for MVP); Next.js frontend on **Vercel**. Both must be verified live before the demo recording.

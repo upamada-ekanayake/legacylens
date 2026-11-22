@@ -3,6 +3,18 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 
+SymbolKind = Literal["function", "class", "constant", "variable", "interface", "type", "enum", "route"]
+
+
+class SymbolInfo(BaseModel):
+    """A top-level definition read from the file's AST/source. `line` is the real 1-based source line."""
+
+    name: str
+    kind: SymbolKind
+    line: int = Field(ge=1)
+    exported: bool = True
+
+
 class CodeNode(BaseModel):
     id: str
     label: str
@@ -10,12 +22,23 @@ class CodeNode(BaseModel):
     path: str
     summary: str = ""
     risk_level: Literal["low", "medium", "high"] = "low"
+    # Parsed facts (absent for hand-built graphs; never estimated).
+    language: Optional[Literal["python", "typescript", "javascript"]] = None
+    lines: Optional[int] = None
+    symbols: list[SymbolInfo] = Field(default_factory=list)
+    # Imports that did not resolve to an analyzed file: packages, stdlib, or files outside the analyzed set.
+    external_imports: list[str] = Field(default_factory=list)
+    # Verbatim leading source lines of the analyzed file (capped); line N of the preview is source line N.
+    source_preview: Optional[str] = None
+    source_preview_truncated: bool = False
 
 
 class CodeEdge(BaseModel):
     source: str
     target: str
     relation: Literal["imports", "calls", "extends"] = "imports"
+    # Names defined in `target` that `source` references (imported names, alias.attr uses, matched HTTP routes).
+    symbols: list[str] = Field(default_factory=list)
 
 
 class CycleInfo(BaseModel):
@@ -31,6 +54,11 @@ class GraphPayload(BaseModel):
     nodes: list[CodeNode]
     edges: list[CodeEdge]
     cycles: list[CycleInfo] = Field(default_factory=list)
+    # Provenance of the analysis.
+    ingestion: Optional[Literal["sample", "git-trees", "contents"]] = None
+    ref: Optional[str] = None  # branch / tag analyzed
+    cached: bool = False  # served from the in-memory analysis cache
+    warnings: list[str] = Field(default_factory=list)
 
 
 class AnalyzeRequest(BaseModel):
@@ -50,6 +78,8 @@ class ImpactReport(BaseModel):
     transitive_impacts: list[str] = Field(default_factory=list)
     risk_score: int = 0
     notes: str = ""
+    # direct dependent -> symbols of the target it references (from parsed edges)
+    direct_symbol_usage: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class AskRequest(BaseModel):
@@ -64,4 +94,6 @@ class AskResponse(BaseModel):
     referenced_nodes: list[str] = Field(default_factory=list)
     agent_trace: Optional[list[str]] = None
     available: bool = True  # False only when no LLM API key is configured
-    error: Optional[str] = None  # set when the LLM call failed; answer then holds a readable message
+    error: Optional[str] = None  # set when the LLM call failed for a non-transient reason (bad key, unknown model)
+    # True when the LLM was rate-limited/timed out and `answer` was computed deterministically from the graph.
+    fallback: bool = False

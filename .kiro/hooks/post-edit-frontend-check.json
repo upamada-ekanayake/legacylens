@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Post-edit frontend typecheck",
+      "trigger": "PostFileSave",
+      "description": "After a frontend TS/TSX file is saved, run tsc --noEmit and record the result so failures surface on the next prompt.",
+      "matcher": "frontend[\\\\/](app|components|lib)[\\\\/].*\\.(ts|tsx)$",
+      "action": {
+        "type": "command",
+        "command": "python .kiro/hooks/scripts/legacylens_checks.py frontend",
+        "timeout": 300
+      }
+    }
+  ]
+}

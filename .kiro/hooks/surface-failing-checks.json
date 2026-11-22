@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Surface failing checks",
+      "trigger": "UserPromptSubmit",
+      "description": "On each prompt, print any failing post-edit backend/frontend check results (from the last 6 hours) into the agent context. Prints nothing when everything passes.",
+      "action": {
+        "type": "command",
+        "command": "python .kiro/hooks/scripts/legacylens_checks.py report",
+        "timeout": 15
+      }
+    }
+  ]
+}

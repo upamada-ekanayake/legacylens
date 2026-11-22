@@ -47,6 +47,12 @@ def test_health() -> None:
     assert response.json() == {"status": "ok"}
 
 
+def test_root_and_favicon_do_not_404() -> None:
+    body = client.get("/").json()
+    assert body["service"] == "LegacyLens API" and body["docs"] == "/docs" and body["status"] == "ok"
+    assert client.get("/favicon.ico").status_code == 204
+
+
 # ---------- /api/analyze ----------
 
 
@@ -59,6 +65,13 @@ def test_analyze_sample_under_two_seconds() -> None:
     assert elapsed < 2.0
     assert body["source_type"] == "sample"
     assert len(body["nodes"]) > 0 and len(body["edges"]) > 0
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_sample_endpoint_matches_analyze_sample(method: str) -> None:
+    response = client.request(method, "/api/sample")
+    assert response.status_code == 200
+    assert response.json() == client.post("/api/analyze", json={"use_sample": True}).json()
 
 
 def test_analyze_invalid_url_returns_400() -> None:
@@ -159,6 +172,17 @@ def test_analyze_payload_reports_cycles() -> None:
 # ---------- /api/ask ----------
 
 
+def test_status_reports_ai_unavailable_without_key(no_api_key: None) -> None:
+    body = client.get("/api/status").json()
+    assert body == {"ai_available": False, "provider": None, "model": None}
+
+
+def test_status_never_leaks_key(fake_api_key: None) -> None:
+    response = client.get("/api/status")
+    assert response.json()["ai_available"] is True
+    assert "sk-test-fake" not in response.text
+
+
 def test_ask_without_api_key_returns_banner(no_api_key: None) -> None:
     response = client.post("/api/ask", json={"question": "What breaks if backend/auth.py changes?"})
     body = response.json()
@@ -237,6 +261,8 @@ def test_ask_live_llm_is_grounded() -> None:
     )
     body = response.json()
     assert response.status_code == 200
+    if body.get("fallback"):
+        pytest.skip(f"provider rate-limited/unavailable, deterministic fallback served: {body['agent_trace'][-2]}")
     assert body["error"] is None, body["error"]
     assert body["available"] is True
     assert len(body["answer"]) > 20

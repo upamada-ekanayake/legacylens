@@ -4,22 +4,37 @@
   - Create public GitHub repo with MIT license and `.kiro/steering/` files.
   - Enable Kiro powers and verify `.kiro/` is tracked in Git.
 
-- [ ] **Task 2: Spec Authoring & Refinement**
+- [x] **Task 2: Spec Authoring & Refinement**
   - Finalize `requirements.md`, `design.md`, and `tasks.md` inside `.kiro/specs/legacylens-mvp/`.
+  - Kept in sync with the implementation (Git Trees ingestion, symbol extraction, caching, hooks).
 
-- [ ] **Task 3: Backend Parser & Blast-Radius Engine (`backend/`)**
-  - Set up FastAPI project structure and Pydantic models.
-  - Implement AST/code parser (tree-sitter or ast module) with GitHub Contents API ingestion: cap 50 files, directory traversal depth 4, circular-import detection.
-  - Implement directed dependency/impact calculator.
-  - Bundle a pre-computed sample graph (Python + TypeScript multi-file project) as static JSON; expose it via the sample mode path.
-  - Add **smoke-test assertions** (pytest, two tests only): (1) parser returns a non-empty graph for the bundled sample project; (2) blast-radius endpoint returns a non-empty impact list for a known node in the sample graph.
+- [x] **Task 3: Backend Parser & Blast-Radius Engine (`backend/`)**
+  - FastAPI project structure, Pydantic models, `requirements.txt`, `Procfile`.
+  - Python `ast` / JS-TS source parser: imports, top-level symbols with real line numbers, HTTP route ↔ client call links, circular-import detection.
+  - GitHub ingestion: Git Trees API with Contents API fallback, 50-file cap, directory depth 4, truncation notice, exact empty-repo message, 5-minute analysis cache.
+  - Directed dependency / impact calculator with per-dependent symbol usage.
+  - Bundled sample = real Python + TypeScript source parsed once per process (no network, < 2 s).
+  - Tests: smoke tests (`pytest -k smoke`) plus end-to-end API, parser, ingestion and cache tests (`pytest -v`).
 
-- [ ] **Task 4: Multi-Agent Reasoning & API Endpoints**
-  - Implement `/api/analyze`, `/api/impact`, and `/api/ask` with grounded code context and graceful fallbacks.
+- [x] **Task 4: Multi-Agent Reasoning & API Endpoints**
+  - `/health`, `/api/status`, `/api/analyze`, `/api/sample`, `/api/impact`, `/api/ask`.
+  - Grounded fact sheet (files, symbols, edges with referenced symbols, cycles, blast radius); `referenced_nodes` validated against the graph.
+  - No-key banner, empty-graph fallback, readable provider errors, 5-minute answer cache (successful answers only).
 
-- [ ] **Task 5: Frontend UI & Voice/Chat Experience (`frontend/`)**
-  - Build Next.js workspace with graph visualization, blast-radius view, and chat/voice Q&A.
-  - Connect frontend to backend APIs and verify end-to-end flow.
+- [x] **Task 5: Frontend UI & Voice/Chat Experience (`frontend/`)**
+  - Next.js workbench: command bar, auto-loaded sample, `?repo=` deep links, interactive graph, blast-radius inspector with parsed symbols / imports / symbol usage, cycle indicators.
+  - Simulate Diff modal; Copy Markdown report, SARIF and JSON export.
+  - Archaeologist AI panel (text-first), Web Speech voice input/output with calm "Voice unavailable" fallback.
+  - Verified: `npm run build`, `tsc --noEmit`, ESLint, and a headless-browser pass (no header clipping at 1024–1920 px).
 
 - [ ] **Task 6: Kiro Hooks, Polish, Demo & Submission**
-  - Add `.kiro/hooks/` automation, run security/secret checks, deploy app, record <3 min YouTube demo, write Kiro write-up & bonus blog post, and submit on Devpost before deadline.
+  - [x] Add `.kiro/hooks/` automation: post-edit backend/frontend checks, failing-check surfacing, pre-push secret/repo gate, API-contract sync.
+  - [x] Run security/secret checks (`python .kiro/hooks/scripts/legacylens_checks.py release`).
+  - [x] Polish: source preview with symbol/citation line jumps, clickable AI citations, demo presets (sample, `psf/requests`, `sindresorhus/ky`), AI diagnostic chips, computed refactoring order, README.
+  - [x] Live-verify a real `/api/ask` answer with the configured LLM key.
+  - [x] Reliability: deterministic graph-grounded fallback on LLM 429/quota/timeout/5xx (never cached); quick finder (`/`, `Ctrl+K`); edge relationship cards; mutual-import edges no longer overlap.
+  - [ ] Deploy backend to Render/Railway (`CORS_ORIGINS`, LLM key, optional `GITHUB_TOKEN`); confirm `/health`.
+  - [ ] Deploy frontend to Vercel with `NEXT_PUBLIC_API_URL` set before build; smoke-test sample, a real repo URL, impact and ask.
+  - [ ] Record < 3 min YouTube demo (sample → click `auth.py` → symbols/usage → Copy Markdown → ask AI → real repo URL).
+  - [ ] Write the Kiro write-up (specs, steering, hooks) and bonus blog post.
+  - [ ] Submit on Devpost before the deadline.

@@ -1,2 +1,149 @@
-# legacylens
-AI-powered codebase archaeologist for Kiroween 2026 (Frankenstein): AST code parsing, multi-agent reasoning, live architecture diagrams, and voice/chat Q&amp;A.
+# LegacyLens
+
+**A codebase archaeologist.** Point it at a public GitHub repo and it maps how files depend on each other, shows what breaks if you change one, and answers questions about the code by text or voice. Every answer is grounded in what the parser actually found.
+
+Built for **Kiroween 2026, Frankenstein category**.
+
+## The problem
+
+Opening an unfamiliar or legacy repository raises the same three questions:
+
+1. How do these modules connect?
+2. If I change this file, what else breaks?
+3. Where do I start refactoring without making it worse?
+
+Grep and IDE "find usages" answer these one symbol at a time. LegacyLens answers them for the whole repo in a few seconds, and every claim points at a real file and line.
+
+## What it does
+
+- **Ingests a repo without cloning it.** It lists files with the GitHub Git Trees API (falling back to the Contents API), downloads bodies from `raw.githubusercontent.com`, and analyzes up to 50 `.py`/`.ts`/`.js` files (breadth-first, directory depth ≤ 4). Repeat analyses within 5 minutes are served from memory.
+- **Parses real structure.**
+  - Python: the `ast` module reads top-level functions, classes, constants and FastAPI/Flask routes.
+  - JS/TS: comment-stripped source scanning reads exported declarations, imports, re-exports and `require`.
+  - Every symbol keeps its real line number.
+- **Links Python and TypeScript.** A frontend `fetch("/api/checkout", { method: "POST" })` is matched to the Python `@router.post("/checkout")` under `APIRouter(prefix="/api")`, which creates a cross-language `calls` edge.
+- **Computes blast radius.** Clicking a file shows:
+  - direct dependents (orange) and transitive dependents (yellow);
+  - which of the file's symbols each dependent uses;
+  - a risk score;
+  - circular-dependency warnings.
+- **Shows the source.** Clicking a symbol, a "uses" chip or an AI citation opens a line-numbered source preview with the line highlighted.
+- **Answers questions with three agents.** Architecture and Dependency agents read a fact sheet built from the parsed graph in parallel, then a Narrative agent writes the answer. Cited files are checked against the graph, so an invented path never appears as a link. A safe refactoring order is computed from the graph and handed to the agents as a fact.
+- **Keeps answering when the AI provider doesn't.** On a 429, quota, timeout or 5xx, `/api/ask` returns a deterministic answer built from the graph (blast radius with symbol usage, cycles, refactoring order), labeled "graph-only fallback". It's never cached, so the next question retries the LLM.
+- **Finds and explains fast.**
+  - Press `/` or `Ctrl+K` to search every file and parsed symbol, then jump straight to its blast radius and source line.
+  - Hover or click a graph edge to see what it carries: imported symbols, cross-language HTTP routes, or a circular dependency.
+- **Exports results.**
+  - Copy a Markdown report for a pull request or issue.
+  - Download SARIF 2.1.0 or a JSON manifest.
+  - Use "Simulate Diff" to predict which files break for a given type of change.
+- **Degrades gracefully.**
+  - With no LLM key, everything except AI Q&A still works.
+  - Text chat works in any browser; voice works where the Web Speech API is available.
+  - The bundled sample works offline.
+
+## The Frankenstein architecture
+
+LegacyLens stitches together parts that weren't built to work together:
+
+```
+ GitHub Git Trees API ──┐            ┌── Python `ast`  (defs, classes, routes, alias.attr uses)
+ GitHub Contents API ───┼─ ingest ───┤
+ raw.githubusercontent ─┘   (cache)  └── JS/TS scanner (exports, imports, fetch/axios paths)
+                                            │
+                     cross-language route matching (TS fetch ⇄ FastAPI/Flask/Express)
+                                            │
+                  dependency graph · cycle detection (Tarjan) · blast radius · refactor order
+                                            │
+        ┌───────────────────────────────────┼─────────────────────────────┐
+  FastAPI REST API            grounded fact sheet → 3 agents               SARIF / Markdown
+        │                     (OpenAI | Anthropic | Gemini, answer cache)
+  Next.js 16 workbench ── SVG graph · inspector · source preview · Web Speech voice I/O
+```
+
+| Path | Contents |
+|---|---|
+| `backend/app/parser.py` | Python and JS/TS analysis, route linking, source previews |
+| `backend/app/github_fetcher.py` | Trees/Contents ingestion, limits, error messages, cache |
+| `backend/app/graph_engine.py` | Cycles (iterative Tarjan), blast radius, symbol usage, dependency order |
+| `backend/app/agent_engine.py` | Multi-provider LLM calls, grounding, answer cache |
+| `backend/app/sample_data.py` | Bundled Python + TypeScript sample, parsed by the same parser |
+| `frontend/components/` | Workbench, graph canvas, inspector, AI panel |
+
+## Quickstart
+
+You need Python 3.11+ and Node.js 20+.
+
+```bash
+# backend (http://127.0.0.1:8000)
+cd backend
+python -m venv .venv
+.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env            # Windows: copy .env.example .env, then add a key if you want AI Q&A
+uvicorn app.main:app --reload --port 8000
+```
+
+```bash
+# frontend (http://localhost:3000)
+cd frontend
+npm install
+cp .env.example .env.local      # Windows: copy .env.example .env.local
+npm run dev
+```
+
+The sample loads automatically. Click `backend/auth.py`, then try the **requests** or **ky** preset to analyze a real GitHub repo. Analyses can be shared as links: `http://localhost:3000/?repo=https://github.com/psf/requests`.
+
+Run the checks:
+
+```bash
+cd backend && python -m pytest -v                       # API, parser, ingestion, cache tests (live LLM test skips without a key)
+cd frontend && npm run build && npx tsc --noEmit
+python .kiro/hooks/scripts/legacylens_checks.py release # secrets/repo rules + all of the above
+```
+
+## Environment variables
+
+Everything is optional. Keys go in git-ignored `.env` files only.
+
+| Variable | Where | Purpose |
+|---|---|---|
+| `GEMINI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | `backend/.env` | One LLM provider for AI Q&A. If several are set, OpenAI wins, then Anthropic, then Gemini. |
+| `GEMINI_MODEL` / `OPENAI_MODEL` / `ANTHROPIC_MODEL` | `backend/.env` | Override the default model (`gemini-2.5-flash`, `gpt-4o-mini`, `claude-3-5-haiku-latest`). New Gemini keys need a current model such as `gemini-3.5-flash`. |
+| `GITHUB_TOKEN` | `backend/.env` | Raises the GitHub limit from 60 to 5,000 requests/hour |
+| `CORS_ORIGINS` | `backend/.env` | Comma-separated allowed frontend origins (default `*`) |
+| `ANALYZE_CACHE_TTL_SECONDS` / `ASK_CACHE_TTL_SECONDS` | `backend/.env` | Cache lifetimes in seconds (default 300; 0 disables) |
+| `NEXT_PUBLIC_API_URL` | `frontend/.env.local` | Backend URL. It is fixed at build time, so set it in Vercel before building. |
+
+## Deployment
+
+- **Backend:** Render or Railway, using `backend/requirements.txt` and `backend/Procfile`.
+- **Frontend:** Vercel, with `NEXT_PUBLIC_API_URL` set to the backend URL.
+- Set the backend's `CORS_ORIGINS` to the Vercel domain.
+
+## How Kiro was used
+
+- **Specs** (`.kiro/specs/legacylens-mvp/`):
+  - `requirements.md` holds user stories with measurable acceptance criteria: sample < 2 s, impact < 3 s, the exact empty-repo message, and the no-key banner text.
+  - `design.md` holds the data contracts, parsing rules, caching and hooks.
+  - `tasks.md` tracks progress.
+  - The specs were tightened before any code was written. `backend/tests/test_e2e_verification.py` checks those acceptance criteria directly.
+- **Steering** (`.kiro/steering/`):
+  - `product.md` sets the main rule: never fabricate symbols, paths or call relationships. That rule is why the parser reports unresolved imports instead of guessing, why the sample graph comes from real source, and why AI citations are checked against the graph.
+  - `tech.md` and `structure.md` fix the stack and the folder layout.
+- **Hooks** (`.kiro/hooks/`): all command hooks run one cross-platform script, `scripts/legacylens_checks.py`.
+
+  | Hook | When it runs | What it does |
+  |---|---|---|
+  | `post-edit-backend-check` | A backend `.py` file is saved | Runs pytest |
+  | `post-edit-frontend-check` | A frontend `.ts`/`.tsx` file is saved | Runs `tsc --noEmit` |
+  | `surface-failing-checks` | Each prompt | Shows recent check failures to the agent |
+  | `pre-push-release-gate` | Before any `git push` | Blocks the push on secrets, committed `.env` files, or ignored `.kiro/` or app source |
+  | `api-contract-sync` | `models.py` is saved | Reminds the agent to update `frontend/lib/types.ts` and `design.md` |
+
+  The release gate caught a real bug: a template `.gitignore` rule was hiding `frontend/lib/`.
+- **MCP** (`.kiro/settings/mcp.json`): this configures filesystem and git MCP servers so Kiro agents can read the workspace and its history. They need `npx` (Node.js) and `uvx` (uv) on the PATH.
+
+## License
+
+[MIT](LICENSE)

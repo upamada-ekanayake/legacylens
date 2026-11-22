@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Pre-push release gate",
+      "trigger": "PreToolUse",
+      "description": "Before any shell tool call that runs `git push`, scan files that would be committed for leaked API keys/tokens, tracked .env files, and a git-ignored .kiro/. Blocks the push (exit 2) if anything is found; all other shell commands pass through instantly.",
+      "matcher": "(?i)(pwsh|powershell|bash|shell|command|terminal)",
+      "action": {
+        "type": "command",
+        "command": "python .kiro/hooks/scripts/legacylens_checks.py prepush",
+        "timeout": 60
+      }
+    }
+  ]
+}

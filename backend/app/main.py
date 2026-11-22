@@ -1,10 +1,10 @@
 import os
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 
-from .agent_engine import run_codebase_agent
+from .agent_engine import get_provider, run_codebase_agent
 from .github_fetcher import FetchError, fetch_github_graph
 from .graph_engine import compute_blast_radius
 from .models import (
@@ -19,7 +19,7 @@ from .sample_data import get_sample_graph
 
 load_dotenv()
 
-app = FastAPI(title="LegacyLens API", version="0.1.0")
+app = FastAPI(title="LegacyLens API", version="0.2.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -30,9 +30,45 @@ app.add_middleware(
 )
 
 
+@app.get("/", include_in_schema=False)
+async def root() -> dict[str, object]:
+    """Friendly landing for people who open the API URL in a browser. The UI is the Next.js app."""
+    return {
+        "service": "LegacyLens API",
+        "version": app.version,
+        "status": "ok",
+        "ui": os.getenv("FRONTEND_URL", "http://localhost:3000"),
+        "docs": "/docs",
+        "health": "/health",
+        "endpoints": ["/api/status", "/api/analyze", "/api/sample", "/api/impact", "/api/ask"],
+    }
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> Response:
+    return Response(status_code=204)
+
+
 @app.get("/health")
 async def health_check() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/api/status")
+async def api_status() -> dict[str, object]:
+    """Lets the UI show the "no API key" banner on load. Never returns key material."""
+    provider = get_provider()
+    return {
+        "ai_available": provider is not None,
+        "provider": provider.name if provider else None,
+        "model": provider.model if provider else None,
+    }
+
+
+@app.api_route("/api/sample", methods=["GET", "POST"], response_model=GraphPayload)
+async def sample_graph() -> GraphPayload:
+    """Shortcut for the "Load Sample" button: same as POST /api/analyze with {"use_sample": true}."""
+    return get_sample_graph()
 
 
 @app.post("/api/analyze", response_model=GraphPayload)

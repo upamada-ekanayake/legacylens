@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "API contract sync",
+      "trigger": "PostFileSave",
+      "description": "When backend/app/models.py is saved, remind the agent to keep the frontend types and the design spec in sync with the Pydantic schemas.",
+      "matcher": "backend[\\\\/]app[\\\\/]models\\.py$",
+      "action": {
+        "type": "agent",
+        "prompt": "backend/app/models.py (the API contract) changed. Before finishing: (1) mirror every field change in frontend/lib/types.ts, keeping new fields optional where old payloads must still validate; (2) update the Data Contracts section of .kiro/specs/legacylens-mvp/design.md; (3) run `python .kiro/hooks/scripts/legacylens_checks.py backend` and `... frontend`. Never add fields whose values are estimated rather than parsed from source."
+      }
+    }
+  ]
+}

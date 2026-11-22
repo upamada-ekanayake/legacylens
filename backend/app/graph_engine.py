@@ -114,7 +114,17 @@ def compute_blast_radius(
     transitive = sorted(n for n, d in distance.items() if d >= 2)
     risk_score = min(100, len(direct) * 20 + len(transitive) * 10)
 
+    direct_set = set(direct)
+    usage: dict[str, set[str]] = defaultdict(set)
+    for edge in edge_list:
+        if edge.target == target_id and edge.source in direct_set and edge.symbols:
+            usage[edge.source].update(edge.symbols)
+    direct_symbol_usage = {source: sorted(names) for source, names in sorted(usage.items())}
+
     notes = f"{len(direct)} direct and {len(transitive)} transitive dependents found in parsed imports."
+    if direct_symbol_usage:
+        used = sorted({name for names in direct_symbol_usage.values() for name in names})
+        notes += f" {len(used)} of its symbols are referenced by direct dependents."
     in_cycle = [c for c in find_cycles(node_list, edge_list) if target_id in c.nodes]
     if in_cycle:
         notes += " Target is part of a circular dependency."
@@ -125,7 +135,49 @@ def compute_blast_radius(
         transitive_impacts=transitive,
         risk_score=risk_score,
         notes=notes,
+        direct_symbol_usage=direct_symbol_usage,
     )
+
+
+def dependency_order(nodes: Iterable[CodeNode], edges: Iterable[CodeEdge]) -> list[list[str]]:
+    """Dependency-first refactoring order: each step only depends on earlier steps.
+
+    Circular dependencies are collapsed into one multi-file step (they must change together).
+    Deterministic: ties are broken by path.
+    """
+    node_list = list(nodes)
+    edge_list = list(edges)
+    known = {n.id for n in node_list}
+    group_of: dict[str, str] = {n.id: n.id for n in node_list}
+    members: dict[str, list[str]] = {n.id: [n.id] for n in node_list}
+    for cycle in find_cycles(node_list, edge_list):
+        if len(cycle.nodes) < 2:
+            continue
+        key = cycle.nodes[0]
+        for node_id in cycle.nodes:
+            members.pop(node_id, None)
+            group_of[node_id] = key
+        members[key] = list(cycle.nodes)
+
+    deps: dict[str, set[str]] = {g: set() for g in members}
+    for edge in edge_list:
+        if edge.source in known and edge.target in known:
+            a, b = group_of[edge.source], group_of[edge.target]
+            if a != b:
+                deps[a].add(b)  # a depends on b, so b comes first
+
+    order: list[list[str]] = []
+    placed: set[str] = set()
+    remaining = set(deps)
+    while remaining:
+        ready = sorted(g for g in remaining if deps[g] <= placed)
+        if not ready:  # cannot happen after condensation; stay safe
+            ready = sorted(remaining)
+        for group in ready:
+            order.append(sorted(members[group]))
+            placed.add(group)
+            remaining.discard(group)
+    return order
 
 
 def assign_risk_levels(nodes: list[CodeNode], edges: Iterable[CodeEdge]) -> None:
