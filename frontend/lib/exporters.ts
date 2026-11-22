@@ -1,6 +1,6 @@
 import type { GraphPayload, ImpactReport } from "./types";
 
-const TOOL = { name: "LegacyLens", version: "0.1.0", informationUri: "https://github.com/" } as const;
+const TOOL = { name: "LegacyLens", version: "0.2.0", informationUri: "https://github.com/upamada-ekanayake/legacylens" } as const;
 
 const RULES = [
   {
@@ -35,7 +35,7 @@ export function buildSarif(graph: GraphPayload, impact: ImpactReport | null) {
       results.push({
         ruleId: "LL001",
         level: "warning",
-        message: { text: `${uri} imports ${impact.target_id}; changes to it can break this file directly.` },
+        message: { text: `${uri} depends on ${impact.target_id} (import or HTTP call); changes to it can affect this file directly.` },
         locations: [location(uri)],
       });
     }

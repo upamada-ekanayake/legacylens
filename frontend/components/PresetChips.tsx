@@ -18,14 +18,14 @@ export const PRESETS: Preset[] = [
     label: "psf/requests",
     short: "requests",
     url: "https://github.com/psf/requests",
-    hint: "Python HTTP library: ~37 files, dense imports, a real circular dependency",
+    hint: "Public Python HTTP library with dense internal imports",
   },
   {
     id: "ky",
     label: "sindresorhus/ky",
     short: "ky",
     url: "https://github.com/sindresorhus/ky",
-    hint: "TypeScript fetch client: shows the 50-file cap and truncation notice",
+    hint: "Public TypeScript HTTP client (tests included, so the 50-file cap may apply)",
   },
 ];
 

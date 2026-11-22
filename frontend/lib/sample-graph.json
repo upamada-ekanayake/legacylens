@@ -51,7 +51,8 @@
     "time"
    ],
    "source_preview": "\"\"\"Handles JWT token validation and session guards.\"\"\"\n\nimport hashlib\nimport hmac\nimport time\n\nSESSION_TTL_SECONDS = 3600\n\n\nclass AuthError(Exception):\n    \"\"\"Raised when a token is missing, malformed or expired.\"\"\"\n\n\ndef sign_token(user_id: str, secret: str, issued_at: int | None = None) -> str:\n    issued = int(time.time()) if issued_at is None else issued_at\n    payload = f\"{user_id}.{issued}\"\n    signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()\n    return f\"{payload}.{signature}\"\n\n\ndef verify_jwt(token: str, secret: str) -> str:\n    try:\n        user_id, issued, signature = token.rsplit(\".\", 2)\n    except ValueError as exc:\n        raise AuthError(\"malformed token\") from exc\n    expected = sign_token(user_id, secret, int(issued)).rsplit(\".\", 1)[1]\n    if not hmac.compare_digest(signature, expected):\n        raise AuthError(\"bad signature\")\n    if time.time() - int(issued) > SESSION_TTL_SECONDS:\n        raise AuthError(\"session expired\")\n    return user_id\n\n\ndef require_session(authorization: str | None, secret: str) -> str:\n    if not authorization or not authorization.startswith(\"Bearer \"):\n        raise AuthError(\"missing bearer token\")\n    return verify_jwt(authorization.removeprefix(\"Bearer \"), secret)",
-   "source_preview_truncated": false
+   "source_preview_truncated": false,
+   "parse_error": null
   },
   {
    "id": "backend/billing.py",
@@ -100,7 +101,8 @@
     "uuid"
    ],
    "source_preview": "\"\"\"Processes subscription charges and invoice records.\"\"\"\n\nfrom dataclasses import dataclass, field\nfrom datetime import datetime, timezone\nfrom uuid import uuid4\n\nPLAN_PRICES_CENTS = {\"starter\": 900, \"team\": 4900}\n\n_INVOICES: dict[str, \"Invoice\"] = {}\n\n\n@dataclass\nclass Invoice:\n    user_id: str\n    plan_id: str\n    amount_cents: int\n    invoice_id: str = field(default_factory=lambda: uuid4().hex)\n    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))\n\n\nclass ChargeProcessor:\n    def charge(self, user_id: str, plan_id: str) -> Invoice:\n        if plan_id not in PLAN_PRICES_CENTS:\n            raise ValueError(f\"unknown plan {plan_id}\")\n        return create_invoice(user_id, plan_id)\n\n    def find(self, invoice_id: str) -> Invoice | None:\n        return _INVOICES.get(invoice_id)\n\n\ndef create_invoice(user_id: str, plan_id: str) -> Invoice:\n    invoice = Invoice(user_id=user_id, plan_id=plan_id, amount_cents=PLAN_PRICES_CENTS[plan_id])\n    _INVOICES[invoice.invoice_id] = invoice\n    return invoice",
-   "source_preview_truncated": false
+   "source_preview_truncated": false,
+   "parse_error": null
   },
   {
    "id": "backend/routes.py",
@@ -160,7 +162,8 @@
     "fastapi"
    ],
    "source_preview": "\"\"\"FastAPI route handlers wired to auth and billing.\"\"\"\n\nimport os\n\nfrom fastapi import APIRouter, Header, HTTPException\n\nfrom .auth import AuthError, require_session\nfrom .billing import ChargeProcessor\n\nrouter = APIRouter(prefix=\"/api\")\nprocessor = ChargeProcessor()\nSECRET = os.environ.get(\"SESSION_SECRET\", \"\")\n\n\n@router.post(\"/checkout\")\ndef checkout(plan_id: str, authorization: str | None = Header(default=None)) -> dict[str, object]:\n    try:\n        user_id = require_session(authorization, SECRET)\n    except AuthError as exc:\n        raise HTTPException(status_code=401, detail=str(exc)) from exc\n    invoice = processor.charge(user_id, plan_id)\n    return {\"invoiceId\": invoice.invoice_id, \"amountCents\": invoice.amount_cents}\n\n\n@router.get(\"/invoices/{invoice_id}\")\ndef get_invoice(invoice_id: str, authorization: str | None = Header(default=None)) -> dict[str, object]:\n    try:\n        require_session(authorization, SECRET)\n    except AuthError as exc:\n        raise HTTPException(status_code=401, detail=str(exc)) from exc\n    invoice = processor.find(invoice_id)\n    if invoice is None:\n        raise HTTPException(status_code=404, detail=\"invoice not found\")\n    return {\"invoiceId\": invoice.invoice_id, \"amountCents\": invoice.amount_cents}",
-   "source_preview_truncated": false
+   "source_preview_truncated": false,
+   "parse_error": null
   },
   {
    "id": "frontend/CheckoutView.tsx",
@@ -189,7 +192,8 @@
     "react"
    ],
    "source_preview": "\"use client\";\n/** Checkout UI component triggering payment requests. */\n\nimport { useState } from \"react\";\nimport { postCheckout, type CheckoutResponse } from \"./apiClient\";\n\nconst PLANS = [\"starter\", \"team\"] as const;\n\nexport default function CheckoutView({ token }: { token: string }) {\n  const [result, setResult] = useState<CheckoutResponse | null>(null);\n  const [error, setError] = useState<string | null>(null);\n\n  async function buy(planId: string) {\n    setError(null);\n    try {\n      setResult(await postCheckout(planId, token));\n    } catch (err) {\n      setError(err instanceof Error ? err.message : \"Checkout failed\");\n    }\n  }\n\n  return (\n    <section>\n      {PLANS.map((plan) => (\n        <button key={plan} onClick={() => buy(plan)}>\n          Buy {plan}\n        </button>\n      ))}\n      {result && <p>Invoice {result.invoiceId}</p>}\n      {error && <p role=\"alert\">{error}</p>}\n    </section>\n  );\n}",
-   "source_preview_truncated": false
+   "source_preview_truncated": false,
+   "parse_error": null
   },
   {
    "id": "frontend/apiClient.ts",
@@ -234,7 +238,8 @@
    ],
    "external_imports": [],
    "source_preview": "/** Typed HTTP client calling backend endpoints. */\n\nconst API_BASE = process.env.NEXT_PUBLIC_API_URL ?? \"\";\n\nexport interface CheckoutResponse {\n  invoiceId: string;\n  amountCents: number;\n}\n\nexport class ApiError extends Error {\n  constructor(readonly status: number, message: string) {\n    super(message);\n  }\n}\n\nexport async function postCheckout(planId: string, token: string): Promise<CheckoutResponse> {\n  const res = await fetch(`${API_BASE}/api/checkout?plan_id=${encodeURIComponent(planId)}`, {\n    method: \"POST\",\n    headers: { Authorization: `Bearer ${token}` },\n  });\n  if (!res.ok) throw new ApiError(res.status, await res.text());\n  return res.json();\n}\n\nexport async function getInvoice(invoiceId: string, token: string): Promise<CheckoutResponse> {\n  const res = await fetch(`${API_BASE}/api/invoices/${encodeURIComponent(invoiceId)}`, {\n    headers: { Authorization: `Bearer ${token}` },\n  });\n  if (!res.ok) throw new ApiError(res.status, await res.text());\n  return res.json();\n}",
-   "source_preview_truncated": false
+   "source_preview_truncated": false,
+   "parse_error": null
   }
  ],
  "edges": [

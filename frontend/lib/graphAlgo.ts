@@ -53,7 +53,7 @@ export function localBlastRadius(graph: GraphPayload, targetId: string): ImpactR
   const directSymbolUsage: Record<string, string[]> = {};
   for (const source of [...usage.keys()].sort(byCodePoint)) directSymbolUsage[source] = [...usage.get(source)!].sort(byCodePoint);
 
-  let notes = `${direct.length} direct and ${transitive.length} transitive dependents found in parsed imports.`;
+  let notes = `${direct.length} direct and ${transitive.length} transitive dependents found in the parsed dependency graph.`;
   const used = new Set(Object.values(directSymbolUsage).flat());
   if (used.size) notes += ` ${used.size} of its symbols are referenced by direct dependents.`;
   if (graph.cycles.some((c) => c.nodes.includes(targetId))) notes += " Target is part of a circular dependency.";
@@ -194,7 +194,11 @@ export interface CycleBreakPlan {
   /** When no single cut works: a small greedy set of imports that together break every loop. */
   cutSet: CodeEdge[];
   internalEdgeCount: number;
+  /** Files still inside a cycle after applying `cutSet` (0 = the plan is verified complete). */
+  remainingCyclicFiles: number;
 }
+
+export const MAX_CUTS = 12;
 
 const easier = (a: CodeEdge, b: CodeEdge) =>
   (a.symbols?.length ?? 0) - (b.symbols?.length ?? 0) || byCodePoint(a.source, b.source) || byCodePoint(a.target, b.target);
@@ -205,17 +209,55 @@ export function cycleBreakPlan(cycle: CycleInfo, edges: CodeEdge[]): CycleBreakP
   const without = (subset: CodeEdge[], cut: CodeEdge) => subset.filter((e) => e !== cut);
   const singleCuts = internal.filter((e) => cyclicNodeCount(members, without(internal, e)) === 0).sort(easier);
   const cutSet: CodeEdge[] = [];
+  let remainingCyclicFiles = 0;
   if (!singleCuts.length) {
     let remaining = internal;
-    while (cyclicNodeCount(members, remaining) > 0 && cutSet.length < 12) {
+    while (cyclicNodeCount(members, remaining) > 0 && cutSet.length < MAX_CUTS) {
       const best = [...remaining].sort(
         (a, b) => cyclicNodeCount(members, without(remaining, a)) - cyclicNodeCount(members, without(remaining, b)) || easier(a, b),
       )[0];
       cutSet.push(best);
       remaining = without(remaining, best);
     }
+    remainingCyclicFiles = cyclicNodeCount(members, remaining);
   }
-  return { singleCuts, cutSet, internalEdgeCount: internal.length };
+  return { singleCuts, cutSet, internalEdgeCount: internal.length, remainingCyclicFiles };
+}
+
+// ---------------------------------------------------------------- hotspot
+
+export interface Hotspot {
+  id: string;
+  direct: number;
+  transitive: number;
+  riskScore: number;
+}
+
+/**
+ * The file whose change reaches the most other files (direct + transitive dependents), ties broken by
+ * risk score, then direct dependents, then path. Null when no file has any dependent.
+ */
+export function topHotspot(graph: GraphPayload): Hotspot | null {
+  let best: Hotspot | null = null;
+  for (const node of graph.nodes) {
+    const r = localBlastRadius(graph, node.id);
+    if (!r) continue;
+    const candidate = { id: node.id, direct: r.direct_impacts.length, transitive: r.transitive_impacts.length, riskScore: r.risk_score };
+    const reach = candidate.direct + candidate.transitive;
+    if (reach === 0) continue;
+    const bestReach = best ? best.direct + best.transitive : -1;
+    if (
+      !best ||
+      reach > bestReach ||
+      (reach === bestReach &&
+        (candidate.riskScore > best.riskScore ||
+          (candidate.riskScore === best.riskScore &&
+            (candidate.direct > best.direct || (candidate.direct === best.direct && byCodePoint(candidate.id, best.id) < 0)))))
+    ) {
+      best = candidate;
+    }
+  }
+  return best;
 }
 
 // ---------------------------------------------------------------- symbol-level what-if
@@ -250,6 +292,58 @@ export function symbolImpact(graph: GraphPayload, fileId: string, symbol: string
 }
 
 // ---------------------------------------------------------------- polyglot bridges
+
+// ---------------------------------------------------------------- architecture health (heuristic)
+
+/** Penalty weights (points out of 100). Shown verbatim in the UI tooltip. */
+export const HEALTH_WEIGHTS = { cycles: 50, blast: 35, bridges: 15 } as const;
+
+export interface ArchitectureHealth {
+  /** 0–100, higher is healthier. A heuristic over parsed facts, not a measured quality metric. */
+  score: number;
+  files: number;
+  /** Files inside a circular dependency / all files. */
+  cycleRatio: number;
+  cycleFiles: number;
+  /** Mean over files of (files reached by a change) / (other files). */
+  avgBlastRatio: number;
+  /** Cross-language HTTP `calls` edges / all edges. */
+  bridgeRatio: number;
+  bridges: number;
+  edges: number;
+}
+
+/**
+ * Deterministic heuristic: 100 − 50·cycleRatio − 35·avgBlastRatio − 15·bridgeRatio, rounded and
+ * clamped to 0–100. Null for an empty graph.
+ */
+export function architectureHealth(graph: GraphPayload): ArchitectureHealth | null {
+  const n = graph.nodes.length;
+  if (n === 0) return null;
+  const known = new Set(graph.nodes.map((x) => x.id));
+  const cycleFiles = new Set(graph.cycles.flatMap((c) => c.nodes).filter((id) => known.has(id))).size;
+  let reachSum = 0;
+  if (n > 1) {
+    for (const node of graph.nodes) reachSum += (dependentsByDistance([node.id], graph.edges, known).size - 1) / (n - 1);
+  }
+  const avgBlastRatio = n > 1 ? reachSum / n : 0;
+  const bridges = bridgeEdges(graph).length;
+  const edges = graph.edges.length;
+  const cycleRatio = cycleFiles / n;
+  const bridgeRatio = edges ? bridges / edges : 0;
+  const raw =
+    100 - HEALTH_WEIGHTS.cycles * cycleRatio - HEALTH_WEIGHTS.blast * avgBlastRatio - HEALTH_WEIGHTS.bridges * bridgeRatio;
+  return {
+    score: Math.max(0, Math.min(100, Math.round(raw))),
+    files: n,
+    cycleRatio,
+    cycleFiles,
+    avgBlastRatio,
+    bridgeRatio,
+    bridges,
+    edges,
+  };
+}
 
 const family = (lang: Language | null | undefined) => (lang === "python" ? "python" : lang ? "js" : null);
 

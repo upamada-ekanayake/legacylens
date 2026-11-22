@@ -11,12 +11,12 @@ import json
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 import httpx
 
-from .cache import TTLCache
+from .cache import TTLCache, env_seconds
 from .graph_engine import compute_blast_radius, dependency_order
 from .models import AskResponse, GraphPayload, ImpactReport
 from .sample_data import get_sample_graph
@@ -30,7 +30,7 @@ MAX_OUTPUT_TOKENS = 2048
 MAX_EDGES_IN_PROMPT = 200
 MAX_NODES_IN_PROMPT = 60
 MAX_SYMBOLS_PER_NODE_IN_PROMPT = 10
-ASK_CACHE_TTL_SECONDS = float(os.getenv("ASK_CACHE_TTL_SECONDS", "300"))
+ASK_CACHE_TTL_SECONDS = env_seconds("ASK_CACHE_TTL_SECONDS", 300)
 
 # Successful answers only; keyed by question + provider + the exact graph facts sent.
 _answer_cache: TTLCache[str, AskResponse] = TTLCache(maxsize=128, ttl_seconds=ASK_CACHE_TTL_SECONDS)
@@ -62,12 +62,17 @@ class LLMError(Exception):
     """Provider call failed. `transient` = worth retrying later (429/quota, timeout, network, 5xx);
     non-transient = configuration problem (rejected key, unknown model, malformed response)."""
 
-    def __init__(self, message: str, transient: bool = False) -> None:
+    def __init__(self, message: str, transient: bool = False, rate_limited: bool = False) -> None:
         super().__init__(message)
         self.transient = transient
+        # 429 / quota exhausted specifically: a different API key may still have quota.
+        self.rate_limited = rate_limited
 
 
-FALLBACK_TRACE = "Deterministic fallback (LLM quota/rate-limited): answer computed from the parsed graph, no LLM"
+FALLBACK_TRACE = (
+    "Deterministic fallback (LLM quota/rate-limited, timed out or unavailable): "
+    "answer computed from the parsed graph, no LLM"
+)
 MAX_FALLBACK_LIST = 12
 
 
@@ -144,20 +149,50 @@ class Provider:
     name: str
     api_key: str
     model: str
+    # Optional second key (e.g. GEMINI_API_KEY_FALLBACK), tried once when the primary key is rate-limited.
+    fallback_key: Optional[str] = None
 
 
 def get_provider() -> Optional[Provider]:
-    """First configured provider among OpenAI, Anthropic, Gemini. Empty/placeholder keys count as unset."""
+    """First configured provider among OpenAI, Anthropic, Gemini. Empty/placeholder keys count as unset.
+
+    `<NAME>_API_KEY_FALLBACK` (e.g. GEMINI_API_KEY_FALLBACK) is an optional second key for the same provider.
+    """
     candidates = [
         ("openai", "OPENAI_API_KEY", "OPENAI_MODEL", "gpt-4o-mini"),
         ("anthropic", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "claude-3-5-haiku-latest"),
         ("gemini", "GEMINI_API_KEY", "GEMINI_MODEL", "gemini-2.5-flash"),
     ]
     for name, key_var, model_var, default_model in candidates:
-        key = os.getenv(key_var, "").strip()
-        if key and not any(h in key.lower() for h in _PLACEHOLDER_HINTS):
-            return Provider(name, key, os.getenv(model_var, "").strip() or default_model)
+        key = _configured(key_var)
+        if key:
+            fallback = _configured(f"{key_var}_FALLBACK")
+            return Provider(
+                name,
+                key,
+                os.getenv(model_var, "").strip() or default_model,
+                fallback_key=fallback if fallback and fallback != key else None,
+            )
     return None
+
+
+def _configured(var: str) -> Optional[str]:
+    """Env value, or None when empty or an obvious placeholder."""
+    value = os.getenv(var, "").strip()
+    if not value or any(h in value.lower() for h in _PLACEHOLDER_HINTS):
+        return None
+    return value
+
+
+async def _call_with_key_fallback(provider: Provider, system: str, user: str, trace: list[str], agent: str) -> str:
+    """Call the LLM; on a 429/quota error retry once with the provider's fallback key, if one is configured."""
+    try:
+        return await _call_llm(provider, system, user)
+    except LLMError as exc:
+        if not (exc.rate_limited and provider.fallback_key):
+            raise
+    trace.append(f"{agent}: primary {provider.name} key rate-limited, retrying once with {provider.name.upper()}_API_KEY_FALLBACK")
+    return await _call_llm(replace(provider, api_key=provider.fallback_key, fallback_key=None), system, user)
 
 
 async def _call_llm(provider: Provider, system: str, user: str) -> str:
@@ -222,7 +257,7 @@ def _check(resp: httpx.Response, provider: Provider) -> None:
             f"Set {provider.name.upper()}_MODEL in backend/.env to a model your key can use."
         )
     if resp.status_code == 429:
-        raise LLMError("The AI provider rate limit or quota was reached.", transient=True)
+        raise LLMError("The AI provider rate limit or quota was reached.", transient=True, rate_limited=True)
     if resp.status_code >= 500:
         raise LLMError(f"The AI provider is temporarily unavailable ({resp.status_code}).", transient=True)
     if resp.status_code >= 400:
@@ -293,8 +328,13 @@ _NARRATIVE_SYSTEM = (
 
 
 def extract_references(answer: str, graph: GraphPayload) -> list[str]:
-    """Node ids actually present in the answer text, in order of first appearance."""
-    hits = [(answer.find(n.id), n.id) for n in graph.nodes if n.id in answer]
+    """Node ids cited in the answer, in order of first appearance. Matches whole paths only, so
+    `a.py` is not "found" inside `data.py` and `api.py` not inside `src/api.py` unless written so."""
+    hits: list[tuple[int, str]] = []
+    for node in graph.nodes:
+        match = re.search(rf"(?<![\w./-]){re.escape(node.id)}(?![\w/-])", answer)
+        if match:
+            hits.append((match.start(), node.id))
     return [node_id for _, node_id in sorted(hits)]
 
 
@@ -342,8 +382,8 @@ async def run_codebase_agent(
     started = time.perf_counter()
     try:
         results = await asyncio.gather(
-            _call_llm(provider, _ARCHITECTURE_SYSTEM, user_prompt),
-            _call_llm(provider, _DEPENDENCY_SYSTEM, user_prompt),
+            _call_with_key_fallback(provider, _ARCHITECTURE_SYSTEM, user_prompt, trace, "architecture"),
+            _call_with_key_fallback(provider, _DEPENDENCY_SYSTEM, user_prompt, trace, "dependency"),
             return_exceptions=True,
         )
         notes: list[str] = []
@@ -359,7 +399,7 @@ async def run_codebase_agent(
             raise next(r for r in results if isinstance(r, LLMError))
 
         final_prompt = user_prompt + "\n\nSpecialist notes:\n" + "\n".join(notes)
-        answer = await _call_llm(provider, _NARRATIVE_SYSTEM, final_prompt)
+        answer = await _call_with_key_fallback(provider, _NARRATIVE_SYSTEM, final_prompt, trace, "narrative")
         trace.append(f"narrative: ok ({time.perf_counter() - started:.1f}s total)")
     except LLMError as exc:
         trace.append(f"failed: {exc}")

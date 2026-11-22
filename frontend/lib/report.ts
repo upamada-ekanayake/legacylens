@@ -86,7 +86,7 @@ export function buildMarkdownReport(graph: GraphPayload, impact: ImpactReport | 
   const relevantCycles = impact ? graph.cycles.filter((c) => c.nodes.includes(impact.target_id)) : graph.cycles;
   if (relevantCycles.length) {
     out.push("### Circular dependencies", "");
-    for (const c of relevantCycles) out.push(`- ${c.nodes.map(code).join(" ⇄ ")}`);
+    for (const c of relevantCycles) out.push(`- Files in a loop: ${c.nodes.map(code).join(", ")}`);
     out.push("");
   }
   if (graph.truncated && graph.truncation_notice) out.push(`> Note: ${graph.truncation_notice}`, "");

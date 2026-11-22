@@ -2,6 +2,7 @@
 
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -22,9 +23,9 @@ import {
   type LayoutMode,
   type Point,
 } from "@/lib/graphLayout";
-import { bridgeEdges } from "@/lib/graphAlgo";
+import { HEALTH_WEIGHTS, bridgeEdges, type ArchitectureHealth, type Hotspot } from "@/lib/graphAlgo";
 import type { CodeNode, GraphPayload, ImpactReport, ImpactRole, RiskLevel } from "@/lib/types";
-import { IconBridge, IconCycle, IconFilter, IconFit, IconMinus, IconPlus, IconSearch, IconSpinner, IconX } from "./icons";
+import { IconBridge, IconCycle, IconFilter, IconFit, IconFlame, IconMinus, IconPlus, IconSearch, IconSpinner, IconX } from "./icons";
 
 export interface GraphFilters {
   showDirect: boolean;
@@ -156,6 +157,61 @@ interface Props {
   onClearFocus: () => void;
   /** Trace-bar status while the authoritative engine result is pending, e.g. "Syncing engine…". */
   syncLabel: string | null;
+  /** Highest-reach file of the loaded graph (computed from parsed edges), or null when nothing depends on anything. */
+  hotspot: Hotspot | null;
+  /** Heuristic architecture health of the loaded graph, or null for an empty graph. */
+  health: ArchitectureHealth | null;
+}
+
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+function HealthBadge({ health }: { health: ArchitectureHealth }) {
+  const tone =
+    health.score >= 75
+      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+      : health.score >= 50
+        ? "border-amber-200 bg-amber-50 text-amber-800"
+        : "border-rose-200 bg-rose-50 text-rose-800";
+  const breakdown = [
+    `Architecture health ${health.score}/100 (HEURISTIC, computed from the parsed graph; not a measured quality metric)`,
+    `100`,
+    `− ${(HEALTH_WEIGHTS.cycles * health.cycleRatio).toFixed(1)}  cycles: ${health.cycleFiles} of ${health.files} files in a loop (${pct(health.cycleRatio)}) × ${HEALTH_WEIGHTS.cycles}`,
+    `− ${(HEALTH_WEIGHTS.blast * health.avgBlastRatio).toFixed(1)}  blast radius: a change reaches ${pct(health.avgBlastRatio)} of other files on average × ${HEALTH_WEIGHTS.blast}`,
+    `− ${(HEALTH_WEIGHTS.bridges * health.bridgeRatio).toFixed(1)}  bridges: ${health.bridges} of ${health.edges} edges are cross-language HTTP calls (${pct(health.bridgeRatio)}) × ${HEALTH_WEIGHTS.bridges}`,
+  ].join("\n");
+  return (
+    <span
+      tabIndex={0}
+      title={breakdown}
+      aria-label={breakdown.replace(/\n/g, ". ")}
+      data-health={health.score}
+      className={`flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none ${tone}`}
+    >
+      Health <b className="tabular-nums">{health.score}</b>
+      <span className="rounded bg-white/70 px-1 py-px text-[9px] font-semibold tracking-wide opacity-80">HEURISTIC</span>
+    </span>
+  );
+}
+
+function HotspotChip({ hotspot, selected, onSelect }: { hotspot: Hotspot; selected: boolean; onSelect: (id: string) => void }) {
+  const reach = hotspot.direct + hotspot.transitive;
+  const name = hotspot.id.split("/").pop() ?? hotspot.id;
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(hotspot.id)}
+      aria-pressed={selected}
+      title={`${hotspot.id}: changing it reaches ${reach} file${reach === 1 ? "" : "s"} (${hotspot.direct} direct, ${hotspot.transitive} transitive). Click to trace it.`}
+      className={`flex min-w-0 shrink items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none ${
+        selected ? "border-orange-400 bg-orange-100 text-orange-800" : "border-orange-200 bg-orange-50 text-orange-700 hover:bg-orange-100"
+      }`}
+    >
+      <IconFlame size={11} className="shrink-0" />
+      <span className="shrink-0">Top hotspot:</span>
+      <span className="min-w-0 truncate font-mono">{name}</span>
+      <span className="hidden shrink-0 text-orange-500 2xl:inline">· {reach} dependents</span>
+    </button>
+  );
 }
 
 export default function GraphCanvas({
@@ -172,6 +228,8 @@ export default function GraphCanvas({
   focusIds,
   onClearFocus,
   syncLabel,
+  hotspot,
+  health,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 800, h: 600 });
@@ -262,6 +320,7 @@ export default function GraphCanvas({
   };
 
   const onPointerDown = (e: PointerEvent<SVGSVGElement>) => {
+    suppressClick.current = false; // a pan ending on empty canvas must not swallow the next real click
     if (e.button !== 0) return;
     drag.current = { x: e.clientX, y: e.clientY, origin: view, moved: false, pointerId: e.pointerId };
   };
@@ -296,6 +355,13 @@ export default function GraphCanvas({
     setEdgeCard((c) => (c?.pinned ? c : { key, ...pointAt(e), pinned: false }));
   };
   const onEdgeLeave = () => setEdgeCard((c) => (c?.pinned ? c : null));
+  const cardPinned = Boolean(edgeCard?.pinned);
+  useEffect(() => {
+    if (!cardPinned) return;
+    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && setEdgeCard(null);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cardPinned]);
   const onEdgeClick = (key: string, e: MouseEvent<SVGPathElement>) => {
     if (suppressClick.current) {
       suppressClick.current = false;
@@ -374,6 +440,7 @@ export default function GraphCanvas({
                   value={filters.query}
                   onChange={(e) => onFiltersChange({ ...filters, query: e.target.value })}
                   placeholder="Filter files by path…"
+                  aria-label="Filter files by path"
                   className="mb-2 h-8 w-full rounded-md border border-slate-200 px-2 text-xs outline-none focus:border-sky-400"
                 />
                 <FilterChecks filters={filters} onToggle={toggle} />
@@ -487,21 +554,29 @@ export default function GraphCanvas({
                 <IconSpinner size={11} /> {syncLabel}
               </span>
             )}
-            {activeImpact && (
-              <span className="ml-auto shrink-0 text-slate-500">
-                <b className="text-orange-600">{activeImpact.direct_impacts.length}</b> direct ·{" "}
-                <b className="text-yellow-600">{activeImpact.transitive_impacts.length}</b> transitive
-              </span>
-            )}
+            <span className="ml-auto flex min-w-0 items-center gap-2">
+              {health && <HealthBadge health={health} />}
+              {hotspot && <HotspotChip hotspot={hotspot} selected={hotspot.id === selectedId} onSelect={onSelect} />}
+              {activeImpact && (
+                <span className="hidden shrink-0 text-slate-500 min-[1200px]:inline">
+                  <b className="text-orange-600">{activeImpact.direct_impacts.length}</b> direct ·{" "}
+                  <b className="text-yellow-600">{activeImpact.transitive_impacts.length}</b> transitive
+                </span>
+              )}
+            </span>
           </>
         ) : (
           <>
-            <span className="min-w-0 truncate text-slate-500">Click any file to trace its blast radius. Drag to pan, scroll to zoom.</span>
-            {syncLabel && (
-              <span className="ml-auto flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500" role="status">
-                <IconSpinner size={11} /> {syncLabel}
-              </span>
-            )}
+            <span className="hidden min-w-0 truncate text-slate-500 sm:inline">Click any file to trace its blast radius. Drag to pan, scroll to zoom.</span>
+            <span className="ml-auto flex min-w-0 items-center gap-2">
+              {syncLabel && (
+                <span className="flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500" role="status">
+                  <IconSpinner size={11} /> {syncLabel}
+                </span>
+              )}
+              {health && <HealthBadge health={health} />}
+              {hotspot && <HotspotChip hotspot={hotspot} selected={false} onSelect={onSelect} />}
+            </span>
           </>
         )}
       </div>
@@ -522,8 +597,8 @@ export default function GraphCanvas({
           onPointerMove={onPointerMove}
           onPointerUp={endDrag}
           onPointerCancel={endDrag}
-          role="img"
-          aria-label={`Dependency graph of ${graph.repo_name}`}
+          role="group"
+          aria-label={`Dependency graph of ${graph.repo_name}: ${graph.nodes.length} files. Each file is a button that traces its blast radius.`}
         >
           <defs>
             {(["none", "direct", "transitive", "cycle", "bridge"] as const).map((k) => (
@@ -733,7 +808,7 @@ export default function GraphCanvas({
         {graph.cycles.length > 0 && <Legend color={ROLE_COLORS.cycle} label="Circular dependency" dashed />}
         {bridges.length > 0 && <Legend color={ROLE_COLORS.bridge} label="Cross-language bridge (HTTP)" />}
         <span className="flex items-center gap-1 whitespace-nowrap">
-          <span className="font-mono text-slate-400">A → B</span> A imports B
+          <span className="font-mono text-slate-400">A → B</span> A depends on B (import or HTTP call)
         </span>
         <span className="flex items-center gap-1.5 whitespace-nowrap">
           Risk:
@@ -770,9 +845,50 @@ function EdgeCard({
   onSelect: (id: string) => void;
 }) {
   const [source, target] = card.key.split("\u0000");
+  const cardRef = useRef<HTMLDivElement>(null);
+
+  // After layout, move the card off the two files it describes: try right, left, below, then above
+  // the pointer and keep the first spot that fits the canvas without covering either node.
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    const host = el?.offsetParent as HTMLElement | null;
+    if (!el || !host) return;
+    const origin = host.getBoundingClientRect();
+    const boxes = [source, target]
+      .map((id) => host.querySelector(`svg g[role="button"][aria-label^="${CSS.escape(id)},"]`)?.getBoundingClientRect())
+      .filter((r): r is DOMRect => Boolean(r))
+      .map((r) => ({ l: r.left - origin.left, t: r.top - origin.top, r: r.right - origin.left, b: r.bottom - origin.top }));
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    const gap = 14;
+    const clampX = (x: number) => Math.max(8, Math.min(x, size.w - w - 8));
+    const clampY = (y: number) => Math.max(8, Math.min(y, size.h - h - 8));
+    const right = Math.max(card.x, ...boxes.map((b) => b.r));
+    const left = Math.min(card.x, ...boxes.map((b) => b.l));
+    const below = Math.max(card.y, ...boxes.map((b) => b.b));
+    const above = Math.min(card.y, ...boxes.map((b) => b.t));
+    const candidates = [
+      { x: clampX(card.x + gap), y: clampY(card.y - h / 2) },
+      { x: clampX(card.x - gap - w), y: clampY(card.y - h / 2) },
+      { x: clampX(card.x - w / 2), y: clampY(card.y + gap) },
+      { x: clampX(card.x - w / 2), y: clampY(card.y - gap - h) },
+      // short edges: step clear of both endpoint boxes
+      { x: clampX(right + gap), y: clampY(card.y - h / 2) },
+      { x: clampX(left - gap - w), y: clampY(card.y - h / 2) },
+      { x: clampX(card.x - w / 2), y: clampY(below + gap) },
+      { x: clampX(card.x - w / 2), y: clampY(above - gap - h) },
+    ];
+    const free = (c: { x: number; y: number }) =>
+      boxes.every((b) => c.x + w <= b.l || c.x >= b.r || c.y + h <= b.t || c.y >= b.b);
+    const pick = candidates.find(free);
+    if (pick) {
+      el.style.left = `${pick.x}px`;
+      el.style.top = `${pick.y}px`;
+    }
+  }, [card.x, card.y, card.key, source, target, size.w, size.h]);
+
   const edge = graph.edges.find((e) => e.source === source && e.target === target);
   if (!edge) return null;
-  const reverse = graph.edges.some((e) => e.source === target && e.target === source);
   const s = nodeById.get(source);
   const t = nodeById.get(target);
   const crossLanguage = Boolean(s?.language && t?.language && (s.language === "python") !== (t.language === "python"));
@@ -784,6 +900,7 @@ function EdgeCard({
 
   return (
     <div
+      ref={cardRef}
       role={card.pinned ? "dialog" : "tooltip"}
       aria-label={`Dependency ${source} to ${target}`}
       data-edge-card={`${source}->${target}`}
@@ -804,7 +921,7 @@ function EdgeCard({
             <IconCycle size={10} /> circular dependency
           </span>
         )}
-        {reverse && !cyclic && <span className="whitespace-nowrap rounded bg-rose-50 px-1.5 py-px text-[10px] text-rose-700">mutual import</span>}
+
         {card.pinned && (
           <button type="button" onClick={onClose} aria-label="Close" className="ml-auto rounded px-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
             ×
@@ -862,7 +979,7 @@ export function FilterChecks({
   onToggle: (key: keyof Omit<GraphFilters, "query">) => void;
 }) {
   const items: [keyof Omit<GraphFilters, "query">, string, string][] = [
-    ["showDirect", "Direct callers (L1)", "accent-orange-500"],
+    ["showDirect", "Direct dependents (L1)", "accent-orange-500"],
     ["showTransitive", "Transitive (L2+)", "accent-yellow-500"],
     ["highlightCycles", "Highlight cycles", "accent-rose-600"],
     ["dimUnaffected", "Dim unaffected files", "accent-sky-600"],

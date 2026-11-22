@@ -31,6 +31,8 @@ class CodeNode(BaseModel):
     # Verbatim leading source lines of the analyzed file (capped); line N of the preview is source line N.
     source_preview: Optional[str] = None
     source_preview_truncated: bool = False
+    # Why this file yielded no symbols/imports (e.g. "SyntaxError at line 3: ..."); None when parsed.
+    parse_error: Optional[str] = None
 
 
 class CodeEdge(BaseModel):
@@ -66,10 +68,16 @@ class AnalyzeRequest(BaseModel):
     use_sample: bool = False
 
 
+# Upper bounds for client-posted graphs (analyses produce at most 50 files): rejects abuse with 422
+# instead of burning CPU or LLM tokens.
+MAX_POSTED_NODES = 500
+MAX_POSTED_EDGES = 10_000
+
+
 class ImpactRequest(BaseModel):
-    target_id: str
-    nodes: list[CodeNode] = Field(default_factory=list)
-    edges: list[CodeEdge] = Field(default_factory=list)
+    target_id: str = Field(min_length=1, max_length=1000)
+    nodes: list[CodeNode] = Field(default_factory=list, max_length=MAX_POSTED_NODES)
+    edges: list[CodeEdge] = Field(default_factory=list, max_length=MAX_POSTED_EDGES)
 
 
 class ImpactReport(BaseModel):
@@ -82,9 +90,14 @@ class ImpactReport(BaseModel):
     direct_symbol_usage: dict[str, list[str]] = Field(default_factory=dict)
 
 
+class PostedGraph(GraphPayload):
+    nodes: list[CodeNode] = Field(max_length=MAX_POSTED_NODES)
+    edges: list[CodeEdge] = Field(max_length=MAX_POSTED_EDGES)
+
+
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
-    graph: Optional[GraphPayload] = None
+    graph: Optional[PostedGraph] = None
     selected_node_id: Optional[str] = None
     impact_report: Optional[ImpactReport] = None
 

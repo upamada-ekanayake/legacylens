@@ -141,18 +141,22 @@ export default function QuickFinder({ graph, onPick, onClose }: { graph: GraphPa
         <ul ref={list} id="ll-finder-results" role="listbox" className="min-h-0 flex-1 overflow-y-auto py-1">
           {results.length === 0 && <li className="px-4 py-6 text-center text-xs text-slate-400">No file or symbol matches “{query}”.</li>}
           {results.map((item, i) => (
-            <li key={item.key} id={`ll-finder-${i}`} data-index={i} role="option" aria-selected={i === current}>
-              <button
-                type="button"
-                onMouseEnter={() => setActive(i)}
-                onClick={() => choose(item)}
-                className={`flex w-full items-center gap-2.5 px-4 py-2 text-left text-xs ${i === current ? "bg-sky-50" : ""}`}
-              >
+            // Options are not separately focusable: the combobox input owns keyboard navigation.
+            <li
+              key={item.key}
+              id={`ll-finder-${i}`}
+              data-index={i}
+              role="option"
+              aria-selected={i === current}
+              onMouseEnter={() => setActive(i)}
+              onClick={() => choose(item)}
+              className={`flex w-full cursor-pointer items-center gap-2.5 px-4 py-2 text-left text-xs ${i === current ? "bg-sky-50" : ""}`}
+            >
                 {item.type === "file" ? (
                   <IconFile size={14} className="shrink-0 text-slate-400" />
                 ) : (
                   <span className="w-11 shrink-0 rounded bg-slate-100 px-1 py-px text-center font-mono text-[10px] text-slate-600">
-                    {KIND_LABEL[item.kind!]}
+                    {(item.kind && KIND_LABEL[item.kind]) || "sym"}
                   </span>
                 )}
                 <span className="min-w-0 flex-1">
@@ -160,7 +164,6 @@ export default function QuickFinder({ graph, onPick, onClose }: { graph: GraphPa
                   <span className="block truncate font-mono text-[10px] text-slate-500">{item.detail}</span>
                 </span>
                 {item.line !== undefined && <span className="shrink-0 font-mono text-[10px] text-sky-700">L{item.line}</span>}
-              </button>
             </li>
           ))}
         </ul>

@@ -86,7 +86,7 @@ export default function CommandBar({
           type="submit"
           disabled={!repoUrl.trim() || busy !== null}
           className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-sky-600 px-3 text-xs font-semibold text-white shadow-sm hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-50"
-          title="Fetch up to 50 .py/.ts/.js files via the GitHub Contents API"
+          title="Fetch up to 50 .py/.ts/.js files via the GitHub Git Trees API (Contents API fallback); no git clone"
         >
           {busy === "repo" ? <IconSpinner size={14} /> : <IconRadar size={14} />}
           <span className="hidden sm:inline">{busy === "repo" ? "Analyzing…" : "Analyze Repo"}</span>
@@ -135,7 +135,7 @@ export default function CommandBar({
         title={aiLabel ?? "Open the Archaeologist AI panel"}
       >
         <IconSparkle size={14} />
-        {aiState === "available" ? "Ask AI" : aiState === "checking" ? "AI…" : "AI offline"}
+        {aiState === "available" ? "Ask AI" : aiState === "checking" ? "AI…" : aiState === "unavailable" ? "No AI key" : "AI offline"}
       </button>
 
       <ThemeToggle />

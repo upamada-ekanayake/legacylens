@@ -1,11 +1,21 @@
 """Tiny in-memory TTL + LRU cache (per process). Enough for a single-instance demo deployment."""
 
+import os
 import time
 from collections import OrderedDict
 from typing import Callable, Generic, Hashable, Optional, TypeVar
 
 K = TypeVar("K", bound=Hashable)
 V = TypeVar("V")
+
+
+def env_seconds(name: str, default: float) -> float:
+    """Non-negative float from the environment; malformed values fall back to `default` instead of crashing."""
+    try:
+        value = float(os.getenv(name, "").strip() or default)
+    except ValueError:
+        return default
+    return value if value >= 0 else default
 
 
 class TTLCache(Generic[K, V]):

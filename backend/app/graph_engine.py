@@ -78,7 +78,7 @@ def find_cycles(nodes: Iterable[CodeNode], edges: Iterable[CodeEdge]) -> list[Cy
             cycles.append(
                 CycleInfo(
                     nodes=members,
-                    description=f"Circular dependency between {len(members)} files: {' <-> '.join(members)}",
+                    description=f"Circular dependency between {len(members)} files: {', '.join(members)}",
                 )
             )
         elif members[0] in self_loops:
@@ -112,6 +112,7 @@ def compute_blast_radius(
 
     direct = sorted(n for n, d in distance.items() if d == 1)
     transitive = sorted(n for n, d in distance.items() if d >= 2)
+    # Heuristic (not a measured metric): 20 per direct + 10 per transitive dependent, capped at 100.
     risk_score = min(100, len(direct) * 20 + len(transitive) * 10)
 
     direct_set = set(direct)
@@ -121,7 +122,7 @@ def compute_blast_radius(
             usage[edge.source].update(edge.symbols)
     direct_symbol_usage = {source: sorted(names) for source, names in sorted(usage.items())}
 
-    notes = f"{len(direct)} direct and {len(transitive)} transitive dependents found in parsed imports."
+    notes = f"{len(direct)} direct and {len(transitive)} transitive dependents found in the parsed dependency graph."
     if direct_symbol_usage:
         used = sorted({name for names in direct_symbol_usage.values() for name in names})
         notes += f" {len(used)} of its symbols are referenced by direct dependents."

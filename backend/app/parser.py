@@ -8,6 +8,7 @@ symbol reference is only recorded when the name is actually defined in the targe
 import ast
 import posixpath
 import re
+import sys
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
@@ -15,7 +16,8 @@ from .graph_engine import assign_risk_levels, find_cycles
 from .models import CodeEdge, CodeNode, CycleInfo, SymbolInfo, SymbolKind
 
 PY_EXTENSIONS = (".py",)
-JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx")
+JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+_STDLIB = frozenset(sys.stdlib_module_names)
 SUPPORTED_EXTENSIONS = PY_EXTENSIONS + JS_EXTENSIONS
 MAX_SYMBOLS_PER_FILE = 80
 MAX_EXTERNAL_IMPORTS = 25
@@ -94,10 +96,20 @@ class FileFacts:
     js_text: str = ""  # comment-stripped JS/TS source (for alias.member lookups)
     routes: list[Route] = field(default_factory=list)
     http_calls: list[HttpCall] = field(default_factory=list)
+    parse_error: Optional[str] = None  # set when the file could not be parsed at all
+
+
+def line_count(source: str) -> int:
+    """Lines as editors and `ast` count them (\\r\\n, \\r or \\n), unlike str.splitlines()."""
+    parts = re.split(r"\r\n|\r|\n", source)
+    if parts and parts[-1] == "":
+        parts.pop()
+    return len(parts)
 
 
 class _SymbolTable:
-    """Collects symbols in source order, first definition wins (overloads, conditional defs)."""
+    """Collects top-level symbols in source order; the first definition of a name wins (TS overloads,
+    redefinitions). Definitions nested in if/try blocks or functions are intentionally not listed."""
 
     def __init__(self) -> None:
         self.items: dict[str, SymbolInfo] = {}
@@ -154,21 +166,26 @@ def _py_route(dec: ast.expr, prefixes: dict[str, str]) -> Optional[Route]:
     elif attr == "websocket":
         method = "WS"
     else:
-        method = "ANY"
+        # Flask `.route()` and FastAPI `.api_route()` default to GET when `methods=` is omitted.
+        method = "GET"
         for kw in dec.keywords:
             if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple)):
                 methods = [m.upper() for m in (_str_const(e) for e in kw.value.elts) if m]
-                if len(methods) == 1:
-                    method = methods[0]
+                method = methods[0] if len(methods) == 1 else "ANY"
     return Route(method=method, path=_join_route(prefix, path), line=dec.lineno)
 
 
 def analyze_python(path: str, source: str) -> FileFacts:
-    facts = FileFacts(path=path, language="python", lines=len(source.splitlines()))
+    source = source.lstrip("\ufeff")
+    facts = FileFacts(path=path, language="python", lines=line_count(source))
     try:
         tree = ast.parse(source)
-    except (SyntaxError, ValueError):
-        return facts  # unparsable file: keep the node, report no facts
+    except SyntaxError as exc:  # e.g. Python 2 syntax: keep the node, report why it has no facts
+        facts.parse_error = f"SyntaxError at line {exc.lineno}: {exc.msg}" if exc.lineno else f"SyntaxError: {exc.msg}"
+        return facts
+    except (ValueError, RecursionError, MemoryError) as exc:
+        facts.parse_error = "Source nests too deeply to parse" if isinstance(exc, RecursionError) else f"Unparsable source: {exc}"
+        return facts
 
     doc = ast.get_docstring(tree)
     facts.summary = _first_meaningful_line(doc) if doc else ""
@@ -343,7 +360,8 @@ def _normalize_client_path(raw: str) -> Optional[str]:
 
 
 def analyze_js(path: str, source: str) -> FileFacts:
-    facts = FileFacts(path=path, language=language_of(path), lines=len(source.splitlines()))
+    source = source.lstrip("\ufeff")
+    facts = FileFacts(path=path, language=language_of(path), lines=line_count(source))
     facts.summary = _js_summary(source)
     text = strip_js_comments(source)
     facts.js_text = text
@@ -487,7 +505,9 @@ def _lookup(name: str, level: int, exact: dict[str, str], suffix: dict[str, list
         return None
     if name in exact:
         return exact[name]
-    if not level and len(suffix.get(name, [])) == 1:
+    # Suffix fallback handles src/ layouts (`requests.models` -> src/requests/models.py). Never apply it
+    # to stdlib names: `import json` must not become an edge to some utils/json.py in the repo.
+    if not level and name.split(".", 1)[0] not in _STDLIB and len(suffix.get(name, [])) == 1:
         return suffix[name][0]
     return None
 
@@ -528,10 +548,45 @@ def _resolve_python(
     return targets, {k: v for k, v in aliases.items() if v != path}
 
 
+# `@/x` and `~/x` path aliases (Next.js, Vite, Nuxt defaults) are tried against these roots.
+_ALIAS_PREFIXES = ("@/", "~/")
+_ALIAS_ROOTS = ("", "src/", "frontend/", "frontend/src/")
+
+
 def _resolve_js(path: str, spec: str, known: set[str]) -> Optional[str]:
+    if spec.startswith(_ALIAS_PREFIXES):
+        return _resolve_js_alias(path, spec[2:], known)
     if not spec.startswith("."):
-        return None  # external package or path alias: never guess
+        return None  # external package: never guess
     base = posixpath.normpath(posixpath.join(posixpath.dirname(path), spec))
+    return _match_js_file(base, path, known)
+
+
+def _resolve_js_alias(path: str, rest: str, known: set[str]) -> Optional[str]:
+    """Resolve `@/rest` / `~/rest` only to a file that exists in the analyzed set.
+
+    The importer's own project root wins (longest root that is an ancestor of `path`), so
+    `frontend/components/A.tsx` importing `@/lib/api` gets `frontend/lib/api.ts`. If only
+    unrelated roots match and they disagree, the import stays external instead of guessing.
+    """
+    if not rest or rest.startswith("/") or ".." in rest.split("/"):
+        return None
+    matches: list[tuple[str, str]] = []
+    for root in _ALIAS_ROOTS:
+        hit = _match_js_file(posixpath.normpath(root + rest), path, known)
+        if hit and all(hit != h for _, h in matches):
+            matches.append((root, hit))
+    ancestors = sorted((m for m in matches if path.startswith(m[0])), key=lambda m: len(m[0]), reverse=True)
+    # "" is an ancestor of every file, so only prefer it when no deeper project root matched
+    deep = [m for m in ancestors if m[0]]
+    if deep:
+        return deep[0][1]
+    if len(matches) == 1:
+        return matches[0][1]
+    return None
+
+
+def _match_js_file(base: str, path: str, known: set[str]) -> Optional[str]:
     options = [base]
     options += [base + ext for ext in JS_EXTENSIONS]
     options += [posixpath.join(base, "index" + ext) for ext in JS_EXTENSIONS]
@@ -665,6 +720,7 @@ def build_graph(files: dict[str, str]) -> tuple[list[CodeNode], list[CodeEdge], 
                 external_imports=externals.get(p, []),
                 source_preview=preview,
                 source_preview_truncated=preview_truncated,
+                parse_error=f.parse_error,
             )
         )
     edges = [

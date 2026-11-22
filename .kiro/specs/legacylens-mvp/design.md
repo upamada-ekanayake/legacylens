@@ -21,11 +21,12 @@
 ## 2. Data Contracts (Core Schemas)
 Source of truth: `backend/app/models.py`; mirrored in `frontend/lib/types.ts`. New fields are optional with defaults so older payloads still validate.
 - `SymbolInfo`: `name`, `kind` (`function` | `class` | `constant` | `variable` | `interface` | `type` | `enum` | `route`), `line` (real 1-based source line), `exported`
-- `CodeNode`: `id`, `label`, `kind` (`file` | `module` | `symbol`), `path`, `summary` (module docstring / leading comment), `risk_level` (from fan-in), `language`, `lines`, `symbols[]`, `external_imports[]` (imports that did not resolve to an analyzed file), `source_preview` (verbatim leading lines: ≤ 400 lines / 24 KB per file, lines > 400 chars cut, 600 KB per graph; `null` once the graph budget is spent), `source_preview_truncated`. The frontend strips `source_preview` before posting nodes back to `/api/impact` and `/api/ask`.
+- `CodeNode`: `id`, `label`, `kind` (`file` | `module` | `symbol`), `path`, `summary` (module docstring / leading comment), `risk_level` (from fan-in), `language`, `lines`, `symbols[]`, `external_imports[]` (imports that did not resolve to an analyzed file), `source_preview` (verbatim leading lines: ≤ 400 lines / 24 KB per file, lines > 400 chars cut, 600 KB per graph; `null` once the graph budget is spent), `source_preview_truncated`, `parse_error` (why a file yielded no facts, e.g. `SyntaxError at line 3: …` for Python 2 code; also surfaced as a graph warning). The frontend strips `source_preview` before posting nodes back to `/api/impact` and `/api/ask`.
+- Posted graphs (`ImpactRequest.nodes/edges`, `AskRequest.graph` as `PostedGraph`) are capped at 500 nodes / 10,000 edges, so oversized payloads get a 422.
 - `CodeEdge`: `source`, `target`, `relation` (`imports` | `calls` | `extends`), `symbols[]` (names defined in `target` that `source` references)
-- `CycleInfo`: `nodes[]`, `description`
+- `CycleInfo`: `nodes[]` (members of the strongly connected component, sorted; not an import path), `description` (`Circular dependency between N files: a, b, c`). The UI lists members as a set; the Cycle Breaker computes the real shortest loop path.
 - `GraphPayload`: `source_type`, `repo_name`, `truncated`, `truncation_notice`, `nodes`, `edges`, `cycles`, `ingestion` (`sample` | `git-trees` | `contents`), `ref`, `cached`, `warnings[]`
-- `ImpactReport`: `target_id`, `direct_impacts`, `transitive_impacts`, `risk_score` (0–100), `notes`, `direct_symbol_usage` (dependent → referenced symbols)
+- `ImpactReport`: `target_id`, `direct_impacts`, `transitive_impacts`, `risk_score` (0–100, a **heuristic**: 20 per direct + 10 per transitive dependent, capped at 100; labeled as such in the UI), `notes`, `direct_symbol_usage` (dependent → referenced symbols)
 - `AskResponse`: `answer`, `referenced_nodes` (validated against the graph), `agent_trace` *(optional, rendered as a collapsible panel)*, `available` (false only when no key is configured), `error` (non-transient provider failure: rejected key, unknown model, malformed response), `fallback` (true when a transient failure (429/quota, timeout, network, 5xx) was answered deterministically from the graph: blast radius with symbol usage, cycles, computed refactoring order; marked in `agent_trace`, never cached)
 
 ## 3. Parsing & Grounding Rules
@@ -45,6 +46,17 @@ Source of truth: `backend/app/models.py`; mirrored in `frontend/lib/types.ts`. N
   - `frontend/lib/graphAlgo.ts` ports `compute_blast_radius` (same BFS, risk formula, code-point sort, notes text). Selection shows that result in 0 ms, then adopts the engine's `POST /api/impact` result.
   - `withWakeRetry` retries 502/503/504/network errors with back-off (about 45 s, covering a free-tier cold start) and surfaces "Syncing engine…" instead of blocking.
   - The same module computes refactoring waves (topological levels over the cycle-condensed graph), the shortest cycle path, cycle-break plans (single imports whose removal leaves no cycle, else a greedy cut set, each verified by re-running SCC detection), symbol/route-level what-if impact, and cross-language bridges (`calls` edges between Python and TS/JS files).
+- Health badge: `architectureHealth(graph)` in `graphAlgo.ts` (weights in `HEALTH_WEIGHTS`), cross-checked against a Python re-implementation in `tests/test_graph_features.py`.
+- Mermaid export: `frontend/lib/mermaid.ts` (no runtime imports). Node ids `n0…` follow code-point order of file ids; edges inside one SCC are `-.->|cycle|`.
+- Refactor diff: `frontend/lib/refactorDiff.ts`. `pickExtractionCut` takes the first cut import (plan order) with named non-route symbols; `buildExtractionTemplate` bounds each definition by the next parsed symbol (Python: next unindented statement; JS/TS: bracket depth), copies it verbatim, and emits hunks with 3 context lines; `validateAiPatch` rejects AI diffs that touch files outside the graph.
+- LLM key fallback: `Provider.fallback_key` from `<NAME>_API_KEY_FALLBACK`; `_call_with_key_fallback` retries a rate-limited call once with it (keys never appear in `agent_trace`).
+- Path aliases: `parser._resolve_js_alias` (roots `_ALIAS_ROOTS`).
+- Mobile: below `md` the Inspector section switches between `hidden` and a fixed `z-50` drawer; the same element is used at all widths so state is preserved.
+- Hotspot chip: `topHotspot(graph)` in `graphAlgo.ts` runs the same blast-radius BFS for every file and picks the largest reach (direct + transitive), ties by risk score, direct count, code-point path.
+- Contextual AI questions: `frontend/lib/questions.ts` holds fixed wording (`whatBreaksQuestion`, `breakCycleQuestion`), so repeats hit the answer cache and every name comes from the parsed graph. Submissions pass the just-selected file and its in-browser impact explicitly, since React state from the same click is not yet visible.
+- Configuration: `backend/app/__init__.py` calls `load_dotenv()` before any submodule import, so `.env` values (including cache TTLs read at import time) apply. Empty `CORS_ORIGINS` falls back to `*`.
+- Edge cards measure both endpoint nodes after layout and pick the first placement that does not cover either node.
+- `frontend/app/error.tsx` is the render error boundary (Next 16 `retry` prop).
 - Theme: "Midnight Lab" sets `html.midnight`, which mirrors the Tailwind v4 palette variables (50↔950 …) plus semantic SVG variables (`--ll-*`). The choice is stored in `localStorage` and applied by an inline head script before first paint.
 - Return structured fallback responses rather than unhandled 500s when external services fail.
 

@@ -16,7 +16,7 @@ Grep and IDE "find usages" answer these one symbol at a time. LegacyLens answers
 
 ## What it does
 
-- **Ingests a repo without cloning it.** It lists files with the GitHub Git Trees API (falling back to the Contents API), downloads bodies from `raw.githubusercontent.com`, and analyzes up to 50 `.py`/`.ts`/`.js` files (breadth-first, directory depth ≤ 4). Repeat analyses within 5 minutes are served from memory.
+- **Ingests a repo without cloning it.** It lists files with the GitHub Git Trees API (falling back to the Contents API), downloads bodies from `raw.githubusercontent.com`, and analyzes up to 50 `.py`/`.ts`/`.js`/`.mjs`/`.cjs` files (breadth-first, directory depth ≤ 4). Branch names with slashes (`/tree/feature/x`) are resolved. Files that fail to parse (e.g. Python 2 syntax) are listed in a warning instead of silently showing no symbols. Repeat analyses within 5 minutes are served from memory.
 - **Parses real structure.**
   - Python: the `ast` module reads top-level functions, classes, constants and FastAPI/Flask routes.
   - JS/TS: comment-stripped source scanning reads exported declarations, imports, re-exports and `require`.
@@ -25,8 +25,15 @@ Grep and IDE "find usages" answer these one symbol at a time. LegacyLens answers
 - **Computes blast radius.** Clicking a file shows:
   - direct dependents (orange) and transitive dependents (yellow);
   - which of the file's symbols each dependent uses;
-  - a risk score;
+  - a risk score (a heuristic: 20 per direct + 10 per transitive dependent, capped at 100);
   - circular-dependency warnings.
+- **Scores architecture health (heuristic).** A `Health NN HEURISTIC` badge beside the hotspot chip: 100 − 50 × (share of files in a cycle) − 35 × (average share of other files a change reaches) − 15 × (share of edges that are cross-language HTTP calls). Hover for the breakdown.
+- **Exports a GitHub-native diagram.** "Copy Mermaid" (inspector export bar and Export menu) copies a fenced `flowchart LR`, grouped by top-level folder, with the current blast radius styled and circular imports drawn as `-.->|cycle|`.
+- **Drafts the cycle-breaking patch.** "Generate Refactor Diff" in the Cycle Breaker asks the AI for a unified diff. The draft is shown only if every file it touches is in the parsed graph. Otherwise (or when the AI is offline) LegacyLens builds a deterministic template: it copies the used definitions verbatim from the parsed source into a new `*_contracts` / `*.contracts` module, re-exports them from the original file, and repoints the importer. `backend/tests/test_graph_features.py` checks the template with `git apply`, re-parses the result to confirm the loop is gone, and runs the Python output.
+- **Resolves `@/` and `~/` path aliases** (Next.js, Vite, Nuxt) against the repo root, `src/`, `frontend/` and `frontend/src/`, preferring the importer's own project root; ambiguous matches stay external.
+- **Works on phones.** Below 768 px the inspector and AI panel open as a slide-over drawer (floating "Inspector & AI" button, node taps, Ask AI); backdrop tap or Escape closes it.
+- **Points at the riskiest file first.** A "Top hotspot" chip in the trace bar names the file whose change reaches the most other files in the parsed graph; one click traces it.
+- **Bridges analysis and AI in one click.** "Ask AI about this file" (Blast Telemetry) and "Ask AI how to break cycle" (Cycle Breaker) switch to the Archaeologist tab and submit a fixed, graph-grounded question that names only parsed files, imports and symbols.
 - **Shows the source.** Clicking a symbol, a "uses" chip or an AI citation opens a line-numbered source preview with the line highlighted.
 - **Answers questions with three agents.** Architecture and Dependency agents read a fact sheet built from the parsed graph in parallel, then a Narrative agent writes the answer. Cited files are checked against the graph, so an invented path never appears as a link. A safe refactoring order is computed from the graph and handed to the agents as a fact.
 - **Keeps answering when the AI provider doesn't.** On a 429, quota, timeout or 5xx, `/api/ask` returns a deterministic answer built from the graph (blast radius with symbol usage, cycles, refactoring order), labeled "graph-only fallback". It's never cached, so the next question retries the LLM.
@@ -52,6 +59,7 @@ Grep and IDE "find usages" answer these one symbol at a time. LegacyLens answers
   - With no LLM key, everything except AI Q&A still works.
   - Text chat works in any browser; voice works where the Web Speech API is available.
   - The bundled sample works offline.
+  - An error boundary (`frontend/app/error.tsx`) replaces a blank page with a retry if rendering ever fails.
 
 ## The Frankenstein architecture
 
@@ -121,6 +129,7 @@ Everything is optional. Keys go in git-ignored `.env` files only.
 |---|---|---|
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | `backend/.env` | One LLM provider for AI Q&A. If several are set, OpenAI wins, then Anthropic, then Gemini. |
 | `GEMINI_MODEL` / `OPENAI_MODEL` / `ANTHROPIC_MODEL` | `backend/.env` | Override the default model (`gemini-2.5-flash`, `gpt-4o-mini`, `claude-3-5-haiku-latest`). New Gemini keys need a current model such as `gemini-3.5-flash`. |
+| `GEMINI_API_KEY_FALLBACK` (or `OPENAI_`/`ANTHROPIC_API_KEY_FALLBACK`) | `backend/.env` | Optional second key for the same provider. A call that hits a 429/quota limit is retried once with it before the graph-only fallback. |
 | `GITHUB_TOKEN` | `backend/.env` | Raises the GitHub limit from 60 to 5,000 requests/hour |
 | `CORS_ORIGINS` | `backend/.env` | Comma-separated allowed frontend origins (default `*`) |
 | `ANALYZE_CACHE_TTL_SECONDS` / `ASK_CACHE_TTL_SECONDS` | `backend/.env` | Cache lifetimes in seconds (default 300; 0 disables) |

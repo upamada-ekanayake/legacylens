@@ -2,13 +2,15 @@ import { Fragment, type ReactNode } from "react";
 
 /**
  * Tiny, safe markdown subset for LLM answers: paragraphs, bullet/numbered lists,
- * `inline code`, **bold**, and *italic*. Renders React nodes only (no HTML injection).
+ * `inline code`, **bold**, *italic* and _italic_ (nested code/emphasis inside bold or italic is rendered too).
+ * Underscore italics need a non-word character on both sides, so snake_case names are left alone.
+ * Renders React nodes only (no HTML injection).
  */
 type CodeLink = { linkable: Set<string>; onClick: (id: string) => void } | undefined;
 
 function renderInline(text: string, keyPrefix: string, link: CodeLink): ReactNode[] {
   const parts: ReactNode[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g;
+  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*|(?<!\w)_(?=\S)[^_]+(?<=\S)_(?!\w))/g;
   let last = 0;
   let match: RegExpExecArray | null;
   let i = 0;
@@ -38,11 +40,11 @@ function renderInline(text: string, keyPrefix: string, link: CodeLink): ReactNod
     } else if (token.startsWith("**")) {
       parts.push(
         <strong key={key} className="font-semibold text-slate-900">
-          {token.slice(2, -2)}
+          {renderInline(token.slice(2, -2), key, link)}
         </strong>,
       );
     } else {
-      parts.push(<em key={key}>{token.slice(1, -1)}</em>);
+      parts.push(<em key={key}>{renderInline(token.slice(1, -1), key, link)}</em>);
     }
     last = match.index + token.length;
   }

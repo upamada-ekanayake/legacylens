@@ -113,18 +113,27 @@ export function layoutDag(nodes: CodeNode[], edges: CodeEdge[], cycles: CycleInf
     ids.forEach((id, i) => row.set(id, i));
   }
 
-  const tallest = Math.max(1, ...[...columns.values()].map((c) => c.length));
+  // A level with more files than `wrap` is split into several adjacent lanes, so flat graphs (many
+  // files without in-repo dependencies) form a grid instead of one unreadably long row/column.
+  const wrap = Math.max(6, Math.ceil(Math.sqrt(nodes.length) * 1.5));
+  const laneWidth = Math.min(wrap, Math.max(1, ...[...columns.values()].map((c) => c.length)));
   const positions = new Map<string, Point>();
+  let lane = 0;
   for (const lv of sortedLevels) {
     const ids = columns.get(lv)!;
-    if (orientation === "lr") {
-      const offset = ((tallest - ids.length) * (NODE_H + GAP_Y)) / 2; // center shorter columns
-      ids.forEach((id, i) => positions.set(id, { x: lv * (NODE_W + GAP_X), y: offset + i * (NODE_H + GAP_Y) }));
-    } else {
-      // top -> bottom: dependencies on top, dependents below (blast flows downward)
-      const offset = ((tallest - ids.length) * (NODE_W + GAP_TB_X)) / 2;
-      ids.forEach((id, i) => positions.set(id, { x: offset + i * (NODE_W + GAP_TB_X), y: lv * (NODE_H + GAP_TB_Y) }));
+    const lanes = Math.ceil(ids.length / wrap);
+    for (let l = 0; l < lanes; l++) {
+      const chunk = ids.slice(l * wrap, (l + 1) * wrap);
+      if (orientation === "lr") {
+        const offset = ((laneWidth - chunk.length) * (NODE_H + GAP_Y)) / 2; // center shorter columns
+        chunk.forEach((id, i) => positions.set(id, { x: (lane + l) * (NODE_W + GAP_X), y: offset + i * (NODE_H + GAP_Y) }));
+      } else {
+        // top -> bottom: dependencies on top, dependents below (blast flows downward)
+        const offset = ((laneWidth - chunk.length) * (NODE_W + GAP_TB_X)) / 2;
+        chunk.forEach((id, i) => positions.set(id, { x: offset + i * (NODE_W + GAP_TB_X), y: (lane + l) * (NODE_H + GAP_TB_Y) }));
+      }
     }
+    lane += lanes;
   }
   return { positions, bounds: boundsOf(positions) };
 }

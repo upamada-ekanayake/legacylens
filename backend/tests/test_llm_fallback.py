@@ -48,7 +48,7 @@ def test_429_returns_grounded_deterministic_fallback(openai_key: None, monkeypat
     assert body["fallback"] is True
     assert body["available"] is True and body["error"] is None
     assert body["agent_trace"][-1] == agent_engine.FALLBACK_TRACE
-    assert "Deterministic fallback (LLM quota/rate-limited)" in body["agent_trace"][-1]
+    assert body["agent_trace"][-1].startswith("Deterministic fallback (LLM quota/rate-limited")
     answer = body["answer"]
     assert "rate limit or quota was reached" in answer
     assert "- Direct: `backend/routes.py` uses `AuthError`, `require_session`" in answer

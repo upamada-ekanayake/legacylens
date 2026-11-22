@@ -1,6 +1,5 @@
 import os
 
-from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -17,13 +16,14 @@ from .models import (
 )
 from .sample_data import get_sample_graph
 
-load_dotenv()
-
 app = FastAPI(title="LegacyLens API", version="0.2.0")
+
+# No credentials are used, so "*" is safe for a public demo API; set CORS_ORIGINS to restrict it.
+_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",")],
+    allow_origins=_origins or ["*"],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -1,0 +1,209 @@
+"""Frontend graph features run on real parser output (frontend/lib/*.ts via Node type stripping):
+
+- the Cycle Breaker refactor template is a patch that `git apply` accepts, that removes the loop when
+  re-parsed, and (for Python) still imports and runs;
+- AI-written patches are only accepted when they touch parsed files;
+- the Mermaid export and the architecture health heuristic match the parsed graph.
+
+Skips without Node >= 22.18 (set LEGACYLENS_NODE) or git.
+"""
+
+import json
+import math
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from app.graph_engine import compute_blast_radius
+from app.models import GraphPayload
+from app.parser import build_graph
+from app.sample_data import get_sample_graph
+from tests.test_impact_parity import _node
+
+SCRIPT = Path(__file__).resolve().parents[2] / "frontend" / "scripts" / "graph-features.mjs"
+
+PY_REPO = {
+    "pkg/__init__.py": "",
+    "pkg/models.py": (
+        '"""Domain models."""\n'
+        "from pkg.service import run\n"
+        "\n"
+        "\n"
+        "class User:\n"
+        "    def __init__(self, name):\n"
+        "        self.name = name\n"
+        "\n"
+        "\n"
+        "def make_user(name):\n"
+        "    return User(name)\n"
+        "\n"
+        "\n"
+        "def go():\n"
+        "    return run()\n"
+    ),
+    "pkg/service.py": (
+        '"""Service layer."""\n'
+        "from pkg.models import User, make_user\n"
+        "\n"
+        "\n"
+        "@staticmethod\n"
+        "def _unused():\n"
+        "    return None\n"
+        "\n"
+        "\n"
+        "def run():\n"
+        "    return 42\n"
+        "\n"
+        "\n"
+        "def build():\n"
+        '    return make_user("ada") if User else None\n'
+    ),
+}
+
+TS_REPO = {
+    "src/a.ts": (
+        'import { helper } from "@/b";\n'
+        "\n"
+        "export interface Config {\n"
+        "  name: string;\n"
+        "}\n"
+        "\n"
+        "export function useA(): string {\n"
+        "  return helper();\n"
+        "}\n"
+    ),
+    "src/b.ts": (
+        'import type { Config } from "./a";\n'
+        "\n"
+        "export function helper(): string {\n"
+        '  return "x";\n'
+        "}\n"
+        "\n"
+        'export const defaults: Config = { name: "d" };\n'
+    ),
+}
+
+
+def _graph(files: dict[str, str]) -> GraphPayload:
+    nodes, edges, cycles = build_graph(files)
+    return GraphPayload(source_type="github", repo_name="t/repo", nodes=nodes, edges=edges, cycles=cycles)
+
+
+def _run(graph: GraphPayload, impact_target: str | None = None, ai_answers: list[str] | None = None) -> dict:
+    node = _node()
+    if node is None or not SCRIPT.exists():
+        pytest.skip("Node >= 22.18 not available (set LEGACYLENS_NODE)")
+    payload = {"graph": json.loads(graph.model_dump_json()), "impactTarget": impact_target, "aiAnswers": ai_answers or []}
+    proc = subprocess.run(
+        [node, str(SCRIPT)], input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", timeout=60
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def _apply(tmp_path: Path, files: dict[str, str], patch: str) -> dict[str, str]:
+    """Write `files`, `git apply` the patch (check first), return the resulting supported files."""
+    if not shutil.which("git"):
+        pytest.skip("git not available")
+    for rel, text in files.items():
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(text.encode())
+    (tmp_path / "change.patch").write_bytes(patch.encode())
+    git = ["git", "-c", "core.autocrlf=false", "-C", str(tmp_path)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    check = subprocess.run([*git, "apply", "--check", "change.patch"], capture_output=True, text=True)
+    assert check.returncode == 0, check.stderr + "\n" + patch
+    subprocess.run([*git, "apply", "change.patch"], check=True)
+    out = {}
+    for p in tmp_path.rglob("*"):
+        rel = p.relative_to(tmp_path).as_posix()
+        if p.is_file() and not rel.startswith(".git/") and rel != "change.patch":
+            out[rel] = p.read_bytes().decode()
+    return out
+
+
+@pytest.mark.parametrize("files", [PY_REPO, TS_REPO], ids=["python", "typescript"])
+def test_refactor_template_applies_and_breaks_the_cycle(tmp_path: Path, files: dict[str, str]) -> None:
+    graph = _graph(files)
+    assert len(graph.cycles) == 1
+    template = _run(graph)["template"]
+    assert template["ok"], template
+
+    after = _apply(tmp_path, files, template["patch"])
+    assert template["newFile"] in after
+    reparsed = _graph(after)
+    assert reparsed.cycles == [], [c.nodes for c in reparsed.cycles]
+    # moved definitions are copied verbatim, never invented
+    original = "".join(files.values())
+    for name in template["moved"]:
+        assert name in original
+    new_body = after[template["newFile"]].splitlines()[2:]
+    assert all(line in original.splitlines() for line in new_body if line.strip())
+
+
+def test_python_template_result_still_imports_and_runs(tmp_path: Path) -> None:
+    template = _run(_graph(PY_REPO))["template"]
+    _apply(tmp_path, PY_REPO, template["patch"])
+    proc = subprocess.run(
+        [sys.executable, "-c", "import pkg.models as m, pkg.service as s; assert m.go() == 42; assert s.build().name == 'ada'; assert s.run is m.run"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_ai_patches_must_touch_only_parsed_files() -> None:
+    graph = _graph(PY_REPO)
+    good = "Here:\n```diff\n--- a/pkg/models.py\n+++ b/pkg/models.py\n@@ -1 +1 @@\n-x\n+y\n```\nDone."
+    invented = "```diff\n--- a/pkg/invented.py\n+++ b/pkg/invented.py\n@@ -1 +1 @@\n-x\n+y\n```"
+    prose = "Move `run` into a new module."
+    checks = _run(graph, ai_answers=[good, invented, prose])["aiChecks"]
+    assert checks[0]["ok"] is True
+    assert checks[1]["ok"] is False and "pkg/invented.py" in checks[1]["reason"]
+    assert checks[2]["ok"] is False
+
+
+def test_mermaid_export_reflects_the_parsed_graph() -> None:
+    sample = get_sample_graph()
+    mermaid = _run(sample, impact_target="backend/auth.py")["mermaid"]
+    lines = mermaid.splitlines()
+    assert lines[0] == "```mermaid" and lines[2] == "flowchart LR" and lines[-1] == "```"
+    assert 'subgraph g0["backend/"]' in mermaid and 'subgraph g1["frontend/"]' in mermaid
+    ids = sorted(n.id for n in sample.nodes)
+    key = {nid: f"n{i}" for i, nid in enumerate(ids)}
+    arrows = [line for line in lines if ("-->" in line or "-.->" in line) and not line.lstrip().startswith("%%")]
+    assert len(arrows) == len(sample.edges)
+    for e in sample.edges:
+        assert any(line.strip().startswith(f"{key[e.source]} ") and line.strip().endswith(f" {key[e.target]}") for line in arrows)
+    assert f"class {key['backend/auth.py']} seed" in mermaid
+    assert f"class {key['backend/routes.py']} direct" in mermaid
+
+    cyclic = _run(_graph(PY_REPO))["mermaid"]
+    assert cyclic.count("-.->|cycle|") == 2 and "linkStyle 0,1 stroke:#e11d48" in cyclic
+
+
+def test_architecture_health_matches_the_documented_formula() -> None:
+    for graph in (get_sample_graph(), _graph(PY_REPO), _graph(TS_REPO)):
+        health = _run(graph)["health"]
+        n = len(graph.nodes)
+        cyclic = {x for c in graph.cycles for x in c.nodes}
+        reach = [
+            len((r := compute_blast_radius(x.id, graph.nodes, graph.edges)).direct_impacts) + len(r.transitive_impacts)
+            for x in graph.nodes
+        ]
+        avg = sum(r / (n - 1) for r in reach) / n
+        langs = {x.id: x.language for x in graph.nodes}
+        fam = lambda lang: None if lang is None else ("py" if lang == "python" else "js")  # noqa: E731
+        bridges = sum(
+            1 for e in graph.edges if e.relation == "calls" and None not in (fam(langs[e.source]), fam(langs[e.target])) and fam(langs[e.source]) != fam(langs[e.target])
+        )
+        # Math.round semantics (half up), not Python's banker's rounding: the sample scores exactly 80.5 -> 81
+        expected = math.floor(0.5 + 100 - 50 * len(cyclic) / n - 35 * avg - 15 * (bridges / len(graph.edges) if graph.edges else 0))
+        assert health["score"] == max(0, min(100, expected)), (graph.repo_name, health)
+        assert health["cycleFiles"] == len(cyclic) and health["bridges"] == bridges

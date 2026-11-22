@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import { Markdown } from "@/lib/markdown";
+import { whatBreaksQuestion } from "@/lib/questions";
 import {
   getRecognitionCtor,
   hasSpeechSynthesis,
@@ -51,7 +52,7 @@ interface Diagnostic {
 const DIAGNOSTICS: Diagnostic[] = [
   {
     label: "What breaks if I change this file?",
-    question: (id) => `What breaks if I change ${id}? List the direct and transitive dependents and which of its symbols they use.`,
+    question: (id) => whatBreaksQuestion(id ?? ""),
     needsSelection: true,
   },
   {
@@ -117,10 +118,17 @@ export default function ArchaeologistPanel({
   }, [asking]);
   const elapsed = asking && now > askStartedAt ? (now - askStartedAt) / 1000 : 0;
 
-  // keep the newest message in view
+  // Keep the newest exchange in view. When an answer arrives, align its question with the top so a
+  // long answer is read from its first line instead of being scrolled past.
   useEffect(() => {
-    scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
-  }, [messages.length, asking]);
+    const el = scroller.current;
+    if (!el) return;
+    const questions = el.querySelectorAll<HTMLElement>("[data-user-message]");
+    const lastQuestion = questions[questions.length - 1];
+    const answered = !asking && messages.length > 0 && messages[messages.length - 1].role !== "user";
+    const top = answered && lastQuestion ? Math.min(lastQuestion.offsetTop - 16, el.scrollHeight) : el.scrollHeight;
+    el.scrollTo({ top, behavior: "smooth" });
+  }, [messages, asking]);
 
   // stop audio when the panel unmounts (the ref holds whichever session is live at that time)
   useEffect(() => {
@@ -220,7 +228,7 @@ export default function ArchaeologistPanel({
         </Banner>
       )}
 
-      <div ref={scroller} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+      <div ref={scroller} className="relative min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
         {messages.length === 0 && !asking && (
           <div className="space-y-3">
             <div className="rounded-lg border border-violet-200 bg-violet-50/60 p-3 text-xs text-violet-900">
@@ -239,7 +247,7 @@ export default function ArchaeologistPanel({
 
         {messages.map((m) =>
           m.role === "user" ? (
-            <div key={m.id} className="flex justify-end">
+            <div key={m.id} data-user-message className="flex justify-end">
               <p className="max-w-[85%] rounded-2xl rounded-br-sm bg-sky-600 px-3 py-2 text-xs whitespace-pre-wrap break-words text-white">{m.text}</p>
             </div>
           ) : m.role === "error" ? (
@@ -275,7 +283,7 @@ export default function ArchaeologistPanel({
             <div className="mt-2 h-1 overflow-hidden rounded-full bg-slate-100">
               <div className="h-full w-1/3 animate-[ll-progress_1.4s_ease-in-out_infinite] rounded-full bg-violet-400" />
             </div>
-            <p className="mt-1.5 text-[11px] text-slate-400">Usually 6–8 seconds.</p>
+            <p className="mt-1.5 text-[11px] text-slate-400">Three LLM calls; usually a few seconds. If the provider is rate-limited, a graph-only answer is returned instead.</p>
           </div>
         )}
       </div>

@@ -30,6 +30,8 @@ export interface CodeNode {
   /** Verbatim leading source lines (capped); preview line N is source line N. */
   source_preview?: string | null;
   source_preview_truncated?: boolean;
+  /** Why the file yielded no symbols/imports (e.g. "SyntaxError at line 3: ..."); null when parsed. */
+  parse_error?: string | null;
 }
 
 export interface CodeEdge {

@@ -3,8 +3,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { copyText } from "@/lib/clipboard";
 import { cycleBreakPlan, cyclePath, symbolImpact } from "@/lib/graphAlgo";
+import { askArchaeologist } from "@/lib/api";
+import { breakCycleQuestion, refactorDiffQuestion } from "@/lib/questions";
+import { buildExtractionTemplate, contractsPath, pickExtractionCut, validateAiPatch, type TemplateResult } from "@/lib/refactorDiff";
 import type { CodeEdge, GraphPayload, SymbolKind } from "@/lib/types";
-import { IconCycle, IconDiff, IconX } from "./icons";
+import { IconCycle, IconDiff, IconSparkle, IconSpinner, IconX } from "./icons";
 
 type Tab = "symbol" | "cycle";
 type ChangeKind = "remove" | "signature" | "behavior" | "delete";
@@ -18,7 +21,7 @@ const CHANGES: Record<ChangeKind, { label: string; direct: Verdict; transitive: 
 };
 
 const VERDICT: Record<Verdict, { label: string; className: string; text: string }> = {
-  break: { label: "BREAKS", className: "bg-rose-100 text-rose-700", text: "references it directly and will fail to import or call" },
+  break: { label: "BREAKS", className: "bg-rose-100 text-rose-700", text: "references it directly; likely to break" },
   retest: { label: "RE-TEST", className: "bg-orange-100 text-orange-700", text: "needs re-testing" },
   watch: { label: "WATCH", className: "bg-yellow-100 text-yellow-800", text: "may change behavior" },
 };
@@ -35,10 +38,12 @@ interface Props {
   onClose: () => void;
   onFocusCycle: (files: string[]) => void;
   onSelect: (id: string) => void;
+  /** Close the simulator, switch to the Archaeologist tab and submit `question`. */
+  onAskAI: (question: string) => void;
 }
 
 /** What-if simulator. Every prediction is read from the parsed GraphPayload; nothing is executed. */
-export default function SimulateDiffModal({ graph, targetId, initialTab, initialCycle = 0, onClose, onFocusCycle, onSelect }: Props) {
+export default function SimulateDiffModal({ graph, targetId, initialTab, initialCycle = 0, onClose, onFocusCycle, onSelect, onAskAI }: Props) {
   const [tab, setTab] = useState<Tab>(targetId ? initialTab : "cycle");
 
   useEffect(() => {
@@ -98,7 +103,7 @@ export default function SimulateDiffModal({ graph, targetId, initialTab, initial
         {tab === "symbol" && targetId ? (
           <SymbolTab graph={graph} targetId={targetId} onSelect={onSelect} />
         ) : (
-          <CycleTab graph={graph} initialCycle={initialCycle} targetId={targetId} onFocusCycle={onFocusCycle} onSelect={onSelect} />
+          <CycleTab graph={graph} initialCycle={initialCycle} targetId={targetId} onFocusCycle={onFocusCycle} onSelect={onSelect} onAskAI={onAskAI} />
         )}
       </div>
     </div>
@@ -135,7 +140,9 @@ function SymbolTab({ graph, targetId, onSelect }: { graph: GraphPayload; targetI
       "",
       ...rows.map((r) => `- [ ] \`${r.id}\` (${r.depth}) — ${VERDICT[r.verdict].text}`),
       ...(rows.length === 0 ? ["- No file references it in the parsed graph."] : []),
-      ...(result.notReferencing.length ? ["", `Imports the file but never references ${symbol ? `\`${symbol}\`` : "it"}: ${result.notReferencing.map((i) => `\`${i}\``).join(", ")}`] : []),
+      ...(result.notReferencing.length
+        ? ["", `Import the file with no matched reference to ${symbol ? `\`${symbol}\`` : "it"} (verify manually): ${result.notReferencing.map((i) => `\`${i}\``).join(", ")}`]
+        : []),
       "",
       "_Predicted by LegacyLens from parsed imports and symbol references; no code was executed._",
     ].join("\n");
@@ -232,7 +239,8 @@ function SymbolTab({ graph, targetId, onSelect }: { graph: GraphPayload; targetI
 
         {result.notReferencing.length > 0 && (
           <p className="text-[11px] text-slate-500">
-            Safe for this change (import the file but never reference <code className="font-mono">{symbol}</code>):{" "}
+            No matched reference to <code className="font-mono">{symbol}</code> (they import the file, but the parser found no use of
+            this name; dynamic or namespace access cannot be ruled out):{" "}
             {result.notReferencing.map((id, i) => (
               <span key={id}>
                 {i > 0 && ", "}
@@ -278,18 +286,21 @@ function CycleTab({
   targetId,
   onFocusCycle,
   onSelect,
+  onAskAI,
 }: {
   graph: GraphPayload;
   initialCycle: number;
   targetId: string | null;
   onFocusCycle: (files: string[]) => void;
   onSelect: (id: string) => void;
+  onAskAI: (question: string) => void;
 }) {
   const preferred = targetId ? graph.cycles.findIndex((c) => c.nodes.includes(targetId)) : -1;
   const [index, setIndex] = useState(preferred >= 0 ? preferred : Math.min(initialCycle, Math.max(graph.cycles.length - 1, 0)));
   const cycle = graph.cycles[index];
   const path = useMemo(() => (cycle ? cyclePath(cycle, graph.edges) : []), [cycle, graph.edges]);
   const plan = useMemo(() => (cycle ? cycleBreakPlan(cycle, graph.edges) : null), [cycle, graph.edges]);
+  const [patchFor, setPatchFor] = useState<number | null>(null);
 
   if (!cycle || !plan) {
     return (
@@ -365,11 +376,36 @@ function CycleTab({
             </ol>
           </>
         )}
-        <p className="mt-1.5 text-[11px] text-slate-400">
-          Verified by re-running cycle detection on the parsed graph with the import removed.
-        </p>
+        {plan.singleCuts.length > 0 || plan.remainingCyclicFiles === 0 ? (
+          <p className="mt-1.5 text-[11px] text-slate-400">
+            Verified by re-running cycle detection on the parsed graph with {plan.singleCuts.length ? "the import" : "these imports"} removed.
+          </p>
+        ) : (
+          <p className="mt-1.5 rounded-md bg-amber-50 px-2 py-1 text-[11px] text-amber-900" role="status">
+            Partial plan: after these {plan.cutSet.length} cuts, {plan.remainingCyclicFiles} files are still in a cycle. Split the loop further before
+            relying on this order.
+          </p>
+        )}
       </section>
-      <div className="flex justify-end">
+      {patchFor === index && <RefactorDiffPanel key={index} graph={graph} path={path} cuts={plan.singleCuts.length ? plan.singleCuts : plan.cutSet} />}
+      <div className="flex flex-wrap justify-end gap-2">
+        <button
+          type="button"
+          onClick={() => setPatchFor(index)}
+          disabled={patchFor === index}
+          title="Generate a unified diff that moves the shared definitions of one cut import into a new contracts module"
+          className="flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        >
+          <IconDiff size={13} /> Generate Refactor Diff
+        </button>
+        <button
+          type="button"
+          onClick={() => onAskAI(breakCycleQuestion(path, plan.singleCuts.length ? plan.singleCuts : plan.cutSet))}
+          title="Switch to Archaeologist AI and ask how to break this loop, citing the imports listed here"
+          className="flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border border-violet-200 bg-violet-50 px-3 text-xs font-semibold text-violet-700 hover:bg-violet-100"
+        >
+          <IconSparkle size={13} /> Ask AI how to break cycle
+        </button>
         <button
           type="button"
           onClick={() => onFocusCycle(cycle.nodes)}
@@ -379,5 +415,132 @@ function CycleTab({
         </button>
       </div>
     </div>
+  );
+}
+
+/** AI outcome: null while loading; `patch` only when the reply passed validation. */
+type AiOutcome = { patch: string } | { reason: string } | null;
+
+/**
+ * Asks /api/ask for a unified diff and shows it only if it touches parsed files; otherwise (AI offline,
+ * rate-limited, or an invalid reply) shows the deterministic template built from parsed source.
+ */
+function RefactorDiffPanel({ graph, path, cuts }: { graph: GraphPayload; path: string[]; cuts: CodeEdge[] }) {
+  const cut = useMemo(() => pickExtractionCut(graph, cuts), [graph, cuts]);
+  const newFile = useMemo(() => {
+    const target = cut && graph.nodes.find((n) => n.id === cut.edge.target);
+    return target ? contractsPath(target) : null;
+  }, [cut, graph.nodes]);
+  const template = useMemo<TemplateResult | null>(() => (cut ? buildExtractionTemplate(graph, cut, path) : null), [cut, graph, path]);
+  const [ai, setAi] = useState<AiOutcome>(null);
+  const [preferTemplate, setPreferTemplate] = useState(false);
+  const [copied, setCopied] = useState<"idle" | "ok" | "fail">("idle");
+
+  useEffect(() => {
+    if (!cut || !newFile) return;
+    let cancelled = false;
+    askArchaeologist({ question: refactorDiffQuestion(path, cut.edge, cut.names, newFile), graph, selected_node_id: null, impact_report: null })
+      .then((res) => {
+        if (cancelled) return;
+        if (!res.available) setAi({ reason: "No AI key is configured, so this is the deterministic template." });
+        else if (res.fallback || res.error) setAi({ reason: "The AI is rate-limited or unavailable right now, so this is the deterministic template." });
+        else {
+          const check = validateAiPatch(res.answer, graph, newFile);
+          setAi(check.ok ? { patch: check.patch } : { reason: `${check.reason} Showing the deterministic template instead.` });
+        }
+      })
+      .catch(() => !cancelled && setAi({ reason: "The AI request failed, so this is the deterministic template." }));
+    return () => {
+      cancelled = true;
+    };
+  }, [cut, newFile, graph, path]);
+
+  if (!cut) {
+    return (
+      <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="status">
+        None of the cut imports references named definitions, so there is nothing to extract into a shared module.
+      </p>
+    );
+  }
+  if (ai === null) {
+    return (
+      <p className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600" role="status">
+        <IconSpinner size={13} className="text-sky-500" /> Generating a refactor diff…
+      </p>
+    );
+  }
+  const aiPatch = "patch" in ai ? ai.patch : null;
+  const source: "ai" | "template" = aiPatch && !preferTemplate ? "ai" : "template";
+  if (source === "template" && !template?.ok) {
+    return (
+      <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="status">
+        {"reason" in ai ? `${ai.reason} ` : ""}
+        {template && !template.ok ? template.reason : ""}
+      </p>
+    );
+  }
+  const patch = source === "ai" ? aiPatch! : (template as Extract<TemplateResult, { ok: true }>).patch;
+  const notes =
+    source === "ai"
+      ? ["AI draft: the AI sees parsed symbols and imports, not full source, so check context lines with git apply --check."]
+      : (template as Extract<TemplateResult, { ok: true }>).notes;
+  const reason = source === "template" && "reason" in ai ? ai.reason : null;
+
+  const copy = async () => {
+    const ok = await copyText(patch);
+    setCopied(ok ? "ok" : "fail");
+    setTimeout(() => setCopied("idle"), 1_600);
+  };
+
+  return (
+    <section aria-label="Refactor diff" className="space-y-1.5">
+      <div className="flex items-center gap-2">
+        <h3 className="text-xs font-semibold text-slate-800">Refactor diff</h3>
+        <span
+          data-patch-source={source}
+          className={`rounded px-1.5 py-px text-[10px] font-semibold uppercase ${source === "ai" ? "bg-violet-50 text-violet-700" : "bg-slate-100 text-slate-600"}`}
+        >
+          {source === "ai" ? "AI draft" : "Template from parsed source"}
+        </span>
+        <span className="ml-auto flex items-center gap-2">
+          {aiPatch && template?.ok && (
+            <button type="button" onClick={() => setPreferTemplate((p) => !p)} className="text-[11px] text-slate-500 underline hover:text-slate-800">
+              {preferTemplate ? "Show AI draft" : "Show template"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void copy()}
+            className="h-7 whitespace-nowrap rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            {copied === "ok" ? "Copied ✓" : copied === "fail" ? "Copy failed" : "Copy Patch"}
+          </button>
+        </span>
+      </div>
+      {reason && <p className="text-[11px] text-amber-800">{reason}</p>}
+      <pre className="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-2 font-mono text-[11px] leading-snug" aria-label="Unified diff">
+        {patch.split("\n").map((line, i) => (
+          <span
+            key={i}
+            className={`block whitespace-pre ${
+              line.startsWith("+") && !line.startsWith("+++")
+                ? "bg-emerald-50 text-emerald-800"
+                : line.startsWith("-") && !line.startsWith("---")
+                  ? "bg-rose-50 text-rose-800"
+                  : line.startsWith("@@")
+                    ? "text-sky-700"
+                    : "text-slate-600"
+            }`}
+          >
+            {line || " "}
+          </span>
+        ))}
+      </pre>
+      <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-slate-500">
+        {notes.map((n) => (
+          <li key={n}>{n}</li>
+        ))}
+      </ul>
+    </section>
   );
 }

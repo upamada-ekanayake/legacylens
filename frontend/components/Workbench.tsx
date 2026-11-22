@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   API_URL,
   ApiError,
@@ -12,7 +12,8 @@ import {
   loadSample,
   withWakeRetry,
 } from "@/lib/api";
-import { localBlastRadius } from "@/lib/graphAlgo";
+import { architectureHealth, localBlastRadius, topHotspot } from "@/lib/graphAlgo";
+import { whatBreaksQuestion } from "@/lib/questions";
 import sampleSnapshot from "@/lib/sample-graph.json";
 import type { LayoutMode } from "@/lib/graphLayout";
 import type { ApiStatus, AskResponse, GraphPayload, ImpactReport } from "@/lib/types";
@@ -26,7 +27,7 @@ import PresetChips, { type Preset } from "./PresetChips";
 import QuickFinder from "./QuickFinder";
 import Sidebar, { containment } from "./Sidebar";
 import SimulateDiffModal from "./SimulateDiffModal";
-import { IconBolt, IconDiff, IconLogo, IconRadar, IconSparkle, IconSpinner } from "./icons";
+import { IconBolt, IconDiff, IconLogo, IconRadar, IconSparkle, IconSpinner, IconX } from "./icons";
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : "Unexpected error.");
 
@@ -82,6 +83,28 @@ export default function Workbench() {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [focus, setFocus] = useState<{ id: string; line: number; seq: number } | null>(null);
   const [finderOpen, setFinderOpen] = useState(false);
+  // Below md the inspector + AI panel is a slide-over drawer instead of a column.
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerClose = useRef<HTMLButtonElement>(null);
+  const openDrawerOnMobile = () => {
+    if (window.matchMedia("(max-width: 767.98px)").matches) setDrawerOpen(true);
+  };
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    drawerClose.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      // A modal opened from the drawer (simulator, finder) handles its own Escape first.
+      if (e.key === "Escape" && !document.querySelector('[aria-modal="true"]')) setDrawerOpen(false);
+    };
+    const onResize = () => window.matchMedia("(min-width: 768px)").matches && setDrawerOpen(false);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [drawerOpen]);
 
   // Quick-finder shortcuts: "/" or Ctrl/Cmd+K, ignored while typing in a field.
   useEffect(() => {
@@ -163,6 +186,9 @@ export default function Workbench() {
     setTruncationDismissed(false);
     setFilters((f) => ({ ...f, query: "" }));
     setLoadedIn(seconds);
+    // Chat answers cite files of the previous codebase; start a fresh conversation.
+    setMessages([]);
+    setAsking(false);
   };
 
   /** Replace the graph with an engine result, keeping the current selection if the file still exists. */
@@ -240,6 +266,7 @@ export default function Workbench() {
     if (!graph || !graph.nodes.some((n) => n.id === id)) return;
     const seq = ++impactSeq.current;
     const current = () => seq === impactSeq.current;
+    openDrawerOnMobile();
     setSelectedId(id);
     setImpact(localBlastRadius(graph, id));
     setImpactOrigin("local");
@@ -269,7 +296,16 @@ export default function Workbench() {
       });
   };
 
-  const ask = async (question: string): Promise<{ response: AskResponse; messageId: number } | null> => {
+  /**
+   * Send a question grounded in the current graph. `context` overrides the selection when the
+   * caller has just changed it (React state from the same click is not visible here yet).
+   * Answers that arrive after a different codebase was loaded are dropped.
+   */
+  const ask = async (
+    question: string,
+    context?: { selectedId: string | null; impact: ImpactReport | null },
+  ): Promise<{ response: AskResponse; messageId: number } | null> => {
+    const seq = graphSeq.current;
     setMessages((m) => [...m, { id: ++messageSeq.current, role: "user", text: question }]);
     setAsking(true);
     const started = Date.now();
@@ -278,20 +314,35 @@ export default function Workbench() {
       const response = await askArchaeologist({
         question,
         graph,
-        selected_node_id: selectedId,
-        impact_report: activeImpact,
+        selected_node_id: context ? context.selectedId : selectedId,
+        impact_report: context ? context.impact : activeImpact,
       });
+      if (seq !== graphSeq.current) return null;
       if (!response.available) setAskUnavailable(true);
       const messageId = ++messageSeq.current;
       setMessages((m) => [...m, { id: messageId, role: "assistant", response, elapsedMs: Date.now() - started }]);
       return { response, messageId };
     } catch (err) {
+      if (seq !== graphSeq.current) return null;
       const text = err instanceof ApiError ? err.message : `AI request failed: ${errorText(err)}`;
       setMessages((m) => [...m, { id: ++messageSeq.current, role: "error", text }]);
       return null;
     } finally {
-      setAsking(false);
+      if (seq === graphSeq.current) setAsking(false);
     }
+  };
+
+  /** Switch to the Archaeologist tab and submit `question` immediately (no prefill-only step). */
+  const askNow = (question: string, context?: { selectedId: string | null; impact: ImpactReport | null }) => {
+    if (asking) {
+      setDraft(question); // one request at a time: keep the question ready to send
+      setRightTab("ai");
+      return;
+    }
+    setDraft("");
+    setRightTab("ai");
+    openDrawerOnMobile();
+    void ask(question, context);
   };
 
   /** Select `fileId` (running impact if it changed), open its source preview at `name`'s parsed line. */
@@ -320,11 +371,19 @@ export default function Workbench() {
     }
   };
 
+  /** "Ask AI about this file": select it (if needed) and submit a blast-radius question about it. */
   const askAbout = (id: string) => {
-    if (id !== selectedId) selectNode(id);
-    setDraft(`What breaks if ${id} changes, and how risky is it?`);
-    setRightTab("ai");
+    if (!graph || !graph.nodes.some((n) => n.id === id)) return;
+    let context: { selectedId: string; impact: ImpactReport | null } = { selectedId: id, impact: activeImpact };
+    if (id !== selectedId) {
+      selectNode(id);
+      context = { selectedId: id, impact: localBlastRadius(graph, id) };
+    }
+    askNow(whatBreaksQuestion(id), context);
   };
+
+  const hotspot = useMemo(() => (graph ? topHotspot(graph) : null), [graph]);
+  const health = useMemo(() => (graph ? architectureHealth(graph) : null), [graph]);
 
   const selectedNode = graph?.nodes.find((n) => n.id === selectedId) ?? null;
 
@@ -339,7 +398,10 @@ export default function Workbench() {
         graph={graph}
         aiState={aiState}
         aiLabel={aiLabel}
-        onOpenAi={() => setRightTab("ai")}
+        onOpenAi={() => {
+          setRightTab("ai");
+          openDrawerOnMobile();
+        }}
       />
 
       {/* context row */}
@@ -366,7 +428,7 @@ export default function Workbench() {
                 </span>
               )}
               {graph.cached && (
-                <span className="shrink-0 rounded bg-emerald-50 px-1.5 py-px text-[10px] font-semibold text-emerald-700" title="Served from the 5-minute analysis cache">
+                <span className="shrink-0 rounded bg-emerald-50 px-1.5 py-px text-[10px] font-semibold text-emerald-700" title="Served from the backend's in-memory analysis cache (no new GitHub requests)">
                   cached
                 </span>
               )}
@@ -497,6 +559,8 @@ export default function Workbench() {
                 onFiltersChange={setFilters}
                 onSelect={selectNode}
                 onOpenFinder={() => setFinderOpen(true)}
+                hotspot={hotspot}
+                health={health}
               />
             ) : (
               <EmptyState onLoadSample={() => void runAnalysis("sample")} busy={busy} message="This analysis returned no files." />
@@ -508,9 +572,15 @@ export default function Workbench() {
           )}
         </section>
 
+        {drawerOpen && (
+          <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden="true" onClick={() => setDrawerOpen(false)} data-drawer-backdrop />
+        )}
         <section
-          className="flex min-h-[560px] w-full shrink-0 flex-col border-t border-slate-200 bg-white md:min-h-0 md:w-[380px] md:border-t-0 md:border-l xl:w-[420px]"
+          className={`flex-col bg-white md:static md:z-auto md:flex md:h-auto md:w-[380px] md:max-w-none md:shrink-0 md:translate-x-0 md:border-l md:border-slate-200 md:shadow-none xl:w-[420px] ${
+            drawerOpen ? "fixed inset-y-0 right-0 z-50 flex h-dvh w-[calc(100%-3rem)] max-w-[420px] shadow-2xl" : "hidden"
+          }`}
           aria-label="Inspector"
+          data-drawer={drawerOpen ? "open" : "closed"}
         >
           <div role="tablist" className="flex h-11 shrink-0 items-center gap-1 border-b border-slate-200 px-2 whitespace-nowrap">
             <TabButton active={rightTab === "blast"} onClick={() => setRightTab("blast")}>
@@ -521,6 +591,15 @@ export default function Workbench() {
               {aiState === "unavailable" && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" title="AI unavailable" />}
               {asking && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-500" title="Answer in progress" />}
             </TabButton>
+            <button
+              ref={drawerClose}
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              aria-label="Close inspector"
+              className="ml-auto rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 md:hidden"
+            >
+              <IconX size={16} />
+            </button>
           </div>
           <div className="min-h-0 flex-1">
             {rightTab === "blast" ? (
@@ -566,6 +645,17 @@ export default function Workbench() {
         </section>
       </main>
 
+      {!drawerOpen && (
+        <button
+          type="button"
+          onClick={() => setDrawerOpen(true)}
+          className="fixed right-4 bottom-4 z-30 flex h-11 items-center gap-1.5 rounded-full bg-sky-600 px-4 text-xs font-semibold text-white shadow-lg ring-1 ring-sky-700/20 hover:bg-sky-700 md:hidden"
+        >
+          <IconRadar size={15} /> Inspector &amp; AI
+          {asking && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" title="Answer in progress" />}
+        </button>
+      )}
+
       {finderOpen && graph && (
         <QuickFinder
           graph={graph}
@@ -587,6 +677,10 @@ export default function Workbench() {
           onSelect={(id) => {
             setDiffOpen(null);
             citeFile(id);
+          }}
+          onAskAI={(question) => {
+            setDiffOpen(null);
+            askNow(question);
           }}
         />
       )}

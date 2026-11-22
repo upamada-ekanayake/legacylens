@@ -112,18 +112,26 @@ export default function Sidebar({ graph, impact, selectedId, filters, onFiltersC
             <ul className="space-y-1.5">
               {graph.cycles.map((c, i) => (
                 <li key={c.nodes.join("|")} className="rounded-md border border-rose-200 bg-rose-50/60 p-2 text-[11px] text-rose-800">
-                  <button type="button" onClick={() => onSelect(c.nodes[0])} className="block w-full text-left hover:underline" title={c.description}>
-                    <span className="mb-0.5 flex items-center gap-1 font-semibold">
-                      <IconCycle size={12} /> {c.nodes.length} files
+                  <div className="mb-0.5 flex items-center gap-1">
+                    <span className="flex min-w-0 flex-1 items-center gap-1 font-semibold">
+                      <IconCycle size={12} className="shrink-0" /> {c.nodes.length} files in a loop
                     </span>
-                    <span className="block break-all font-mono text-rose-700">{c.nodes.join(" ⇄ ")}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenCycleBreaker(i)}
+                      className="shrink-0 whitespace-nowrap rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 ring-1 ring-rose-200 hover:ring-rose-400"
+                    >
+                      Cycle breaker →
+                    </button>
+                  </div>
+                  {/* Members of the strongly connected component (sorted), not an import path: the simulator shows the real loop. */}
                   <button
                     type="button"
-                    onClick={() => onOpenCycleBreaker(i)}
-                    className="mt-1.5 whitespace-nowrap rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 ring-1 ring-rose-200 hover:ring-rose-400"
+                    onClick={() => onSelect(c.nodes[0])}
+                    className="block w-full text-left font-mono text-rose-700 hover:underline [overflow-wrap:anywhere]"
+                    title={`${c.description}. Click to trace ${c.nodes[0]}.`}
                   >
-                    Cycle breaker →
+                    {c.nodes.join(", ")}
                   </button>
                 </li>
               ))}

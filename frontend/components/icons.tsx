@@ -173,6 +173,11 @@ export const IconWaves = (p: IconProps) => (
     <path d="M8 6.5h4.5V10M15 12.5h3.5V15" />
   </svg>
 );
+export const IconFlame = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M12 22c4 0 7-2.8 7-7 0-3-1.6-5.4-3.5-7.2-.3 2-1.3 3.2-2.5 3.7.4-3.3-1-6.3-4-8.5.2 3.4-1.6 5.7-3.2 7.6C4.6 12.1 5 13.6 5 15c0 4.2 3 7 7 7z" />
+  </svg>
+);
 export const IconTrash = (p: IconProps) => (
   <svg {...base(p)}>
     <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />

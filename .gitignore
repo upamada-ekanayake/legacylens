@@ -222,3 +222,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local visual-review screenshots (judge audit)
+/review_screenshots/

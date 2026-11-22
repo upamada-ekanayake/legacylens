@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .cache import TTLCache
+from .cache import TTLCache, env_seconds
 from .models import GraphPayload
 from .parser import build_graph, is_supported
 
@@ -30,12 +30,13 @@ SKIP_DIRS = {
 SKIP_SUFFIXES = (".min.js", ".bundle.js")
 MAX_FILE_BYTES = 200_000
 TOTAL_TIMEOUT_SECONDS = 10.0
-CACHE_TTL_SECONDS = float(os.getenv("ANALYZE_CACHE_TTL_SECONDS", "300"))
+CACHE_TTL_SECONDS = env_seconds("ANALYZE_CACHE_TTL_SECONDS", 300)
 
 _REPO_URL = re.compile(
     r"^(?:https?://)?(?:www\.)?github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?"
-    r"(?:/(?:tree|blob)/(?P<ref>[^/?#]+))?(?:[/?#].*)?$"
+    r"(?:/(?:tree|blob)/(?P<refpath>[^?#]+?)|/[^?#]*)?/?(?:[?#].*)?$"
 )
+MAX_REF_SEGMENTS = 4  # branch names may contain "/": try "a", "a/b", ... up to this many segments
 
 _cache: TTLCache[tuple[str, str, str], GraphPayload] = TTLCache(maxsize=32, ttl_seconds=CACHE_TTL_SECONDS)
 
@@ -52,7 +53,14 @@ class _TreesUnavailable(Exception):
 class RepoRef:
     owner: str
     repo: str
-    ref: Optional[str] = None  # branch/tag from a /tree/<ref> URL; None = default branch
+    ref: Optional[str] = None  # first segment after /tree/ (a branch/tag); None = default branch
+    ref_path: Optional[str] = None  # everything after /tree/ ("feature/x/src"), used to resolve slashed branches
+
+    def ref_candidates(self) -> list[str]:
+        if not self.ref_path:
+            return []
+        parts = [p for p in self.ref_path.split("/") if p]
+        return ["/".join(parts[: i + 1]) for i in range(min(len(parts), MAX_REF_SEGMENTS))]
 
 
 @dataclass(frozen=True)
@@ -65,7 +73,12 @@ def parse_repo_ref(url: str) -> RepoRef:
     match = _REPO_URL.match(url.strip())
     if not match:
         raise FetchError("Invalid GitHub URL. Use the form https://github.com/<owner>/<repo>.")
-    return RepoRef(match.group("owner"), match.group("repo"), match.group("ref"))
+    owner, repo, ref_path = match.group("owner"), match.group("repo"), match.group("refpath")
+    segments = [owner, repo, *(ref_path.split("/") if ref_path else [])]
+    if any(s in (".", "..") for s in segments):
+        raise FetchError("Invalid GitHub URL. Use the form https://github.com/<owner>/<repo>.")
+    ref = ref_path.split("/", 1)[0] if ref_path else None
+    return RepoRef(owner, repo, ref, ref_path)
 
 
 def parse_repo_url(url: str) -> tuple[str, str]:
@@ -120,10 +133,22 @@ async def _default_branch(client: httpx.AsyncClient, ref: RepoRef) -> Optional[s
     return branch if isinstance(branch, str) and branch else None
 
 
+class _RefNotFound(Exception):
+    """The Trees API returned 404 for an explicit branch/tag candidate."""
+
+
+def _skipped_message(skipped: int, max_depth: int) -> str:
+    return (
+        f"No analyzable source files found: {skipped} .py/.ts/.js files were skipped because they are deeper than "
+        f"{max_depth} directories, inside vendored/build folders, minified, or over {MAX_FILE_BYTES // 1000} KB. "
+        "Try the sample project."
+    )
+
+
 async def _list_via_trees(
-    client: httpx.AsyncClient, ref: RepoRef, branch: str, max_files: int, max_depth: int
-) -> tuple[list[_FileEntry], bool, bool]:
-    """Return (entries, truncated_by_cap, listing_incomplete)."""
+    client: httpx.AsyncClient, ref: RepoRef, branch: str, max_files: int, max_depth: int, explicit: bool
+) -> tuple[list[_FileEntry], bool, bool, int]:
+    """Return (entries, truncated_by_cap, listing_incomplete, supported_files_skipped)."""
     try:
         response = await client.get(
             f"{API_ROOT}/repos/{ref.owner}/{ref.repo}/git/trees/{quote(branch, safe='')}", params={"recursive": "1"}
@@ -134,8 +159,8 @@ async def _list_via_trees(
         raise FetchError(NO_SOURCE_MESSAGE)
     if response.status_code in (403, 429):
         _raise_for_status(response, ref.owner, ref.repo)
-    if response.status_code == 404 and ref.ref:
-        raise FetchError(f"Branch or tag '{ref.ref}' was not found in {ref.owner}/{ref.repo}.")
+    if response.status_code == 404 and explicit:
+        raise _RefNotFound(branch)
     if response.status_code != 200:
         raise _TreesUnavailable(f"status {response.status_code}")
     try:
@@ -145,21 +170,28 @@ async def _list_via_trees(
     if not isinstance(data, dict) or not isinstance(data.get("tree"), list):
         raise _TreesUnavailable("unexpected payload")
 
-    paths = [
-        item["path"]
-        for item in data["tree"]
-        if isinstance(item, dict)
-        and item.get("type") == "blob"
-        and isinstance(item.get("path"), str)
-        and int(item.get("size") or 0) <= MAX_FILE_BYTES
-        and _wanted(item["path"], max_depth)
-    ]
+    paths: list[str] = []
+    skipped = 0
+    for item in data["tree"]:
+        if not (isinstance(item, dict) and item.get("type") == "blob" and isinstance(item.get("path"), str)):
+            continue
+        path = item["path"]
+        if not is_supported(path):
+            continue
+        try:
+            size = int(item.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        if size <= MAX_FILE_BYTES and _wanted(path, max_depth):
+            paths.append(path)
+        else:
+            skipped += 1
     ordered = _breadth_first(paths)
     entries = [
-        _FileEntry(p, f"{RAW_ROOT}/{ref.owner}/{ref.repo}/{quote(branch, safe='')}/{quote(p)}")
+        _FileEntry(p, f"{RAW_ROOT}/{ref.owner}/{ref.repo}/{quote(branch, safe='/')}/{quote(p)}")
         for p in ordered[:max_files]
     ]
-    return entries, len(ordered) > max_files, bool(data.get("truncated"))
+    return entries, len(ordered) > max_files, bool(data.get("truncated")), skipped
 
 
 async def _list_via_contents(
@@ -174,10 +206,14 @@ async def _list_via_contents(
         url = f"{API_ROOT}/repos/{ref.owner}/{ref.repo}/contents/{quote(directory)}".rstrip("/")
         response = await client.get(url, params=params)
         _raise_for_status(response, ref.owner, ref.repo)
-        entries = response.json()
+        try:
+            entries = response.json()
+        except ValueError as exc:
+            raise FetchError("GitHub returned an unexpected response. Try again or use the sample project.") from exc
         if not isinstance(entries, list):
             continue
-        for entry in sorted(entries, key=lambda e: e.get("path", "")):
+        entries = [e for e in entries if isinstance(e, dict)]
+        for entry in sorted(entries, key=lambda e: str(e.get("path", ""))):
             kind, path = entry.get("type"), entry.get("path", "")
             if kind == "dir":
                 if entry.get("name") not in SKIP_DIRS and depth < max_depth:
@@ -208,18 +244,35 @@ async def _download(client: httpx.AsyncClient, sem: asyncio.Semaphore, entry: _F
 async def _fetch(ref: RepoRef, max_files: int, max_depth: int) -> GraphPayload:
     warnings: list[str] = []
     async with httpx.AsyncClient(headers=_headers(), timeout=8.0, follow_redirects=True) as client:
-        branch = ref.ref or await _default_branch(client, ref)
+        candidates = ref.ref_candidates()
+        explicit = bool(candidates)
+        if not explicit:
+            candidates = [await _default_branch(client, ref) or "HEAD"]
         ingestion = "git-trees"
         listing_incomplete = False
+        skipped = 0
+        branch: Optional[str] = None
+        entries: list[_FileEntry] = []
+        truncated = False
         try:
-            entries, truncated, listing_incomplete = await _list_via_trees(
-                client, ref, branch or "HEAD", max_files, max_depth
-            )
+            # Branch names may contain "/": for /tree/feature/x/src try "feature", then "feature/x", ...
+            for candidate in candidates:
+                try:
+                    entries, truncated, listing_incomplete, skipped = await _list_via_trees(
+                        client, ref, candidate, max_files, max_depth, explicit
+                    )
+                except _RefNotFound:
+                    continue
+                branch = candidate
+                break
+            else:
+                raise FetchError(f"Branch or tag '{ref.ref}' was not found in {ref.owner}/{ref.repo}.")
         except _TreesUnavailable:
             ingestion = "contents"
+            branch = candidates[0] if candidates[0] != "HEAD" else None
             entries, truncated = await _list_via_contents(client, ref, branch, max_files, max_depth)
         if not entries:
-            raise FetchError(NO_SOURCE_MESSAGE)
+            raise FetchError(_skipped_message(skipped, max_depth) if skipped else NO_SOURCE_MESSAGE)
         sem = asyncio.Semaphore(10)
         results = await asyncio.gather(*(_download(client, sem, e) for e in entries))
 
@@ -233,6 +286,13 @@ async def _fetch(ref: RepoRef, max_files: int, max_depth: int) -> GraphPayload:
         warnings.append("GitHub returned a partial file listing for this very large repository.")
 
     nodes, edges, cycles = build_graph(files)
+    unparsable = [n for n in nodes if n.parse_error]
+    if unparsable:
+        example = unparsable[0]
+        warnings.append(
+            f"{len(unparsable)} file{'s' if len(unparsable) > 1 else ''} could not be parsed and show no symbols or imports "
+            f"(e.g. {example.path}: {example.parse_error})."
+        )
     notice = (
         f"Repository has more than {max_files} supported source files; analyzed the first {max_files} "
         f"found breadth-first (directory depth <= {max_depth})."
@@ -256,7 +316,7 @@ async def _fetch(ref: RepoRef, max_files: int, max_depth: int) -> GraphPayload:
 async def fetch_github_graph(repo_url: str, max_files: int = 50, max_depth: int = 4) -> GraphPayload:
     """Analyze a public GitHub repo within a 10s budget; repeated calls within the TTL are served from memory."""
     ref = parse_repo_ref(repo_url)
-    key = (ref.owner.lower(), ref.repo.lower(), ref.ref or "")
+    key = (ref.owner.lower(), ref.repo.lower(), ref.ref_path or "")
     hit = _cache.get(key)
     if hit is not None:
         return hit.model_copy(deep=True, update={"cached": True})

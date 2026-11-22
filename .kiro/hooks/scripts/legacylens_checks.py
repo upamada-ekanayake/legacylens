@@ -59,9 +59,17 @@ def _tail(text: str, lines: int = 25) -> str:
     return "\n".join(text.splitlines()[-lines:])
 
 
+def _load_state() -> dict:
+    try:
+        data = json.loads(STATE.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}  # missing or corrupt state file: start fresh
+    return data if isinstance(data, dict) else {}
+
+
 def _record(name: str, ok: bool, detail: str) -> None:
     STATE.parent.mkdir(parents=True, exist_ok=True)
-    state = json.loads(STATE.read_text("utf-8")) if STATE.exists() else {}
+    state = _load_state()
     state[name] = {"ok": ok, "at": time.time(), "detail": _tail(detail, 30)}
     STATE.write_text(json.dumps(state, indent=2), "utf-8")
 
@@ -132,10 +140,7 @@ def scan_repo_rules() -> list[str]:
             continue
         for label, pattern in SECRET_PATTERNS.items():
             for match in pattern.finditer(text):
-                line_start = text.rfind("\n", 0, match.start()) + 1
-                line_end = text.find("\n", match.end())
-                line = text[line_start : line_end if line_end != -1 else None]
-                if ALLOWLIST.search(line):
+                if ALLOWLIST.search(match.group(0)):  # judge the matched token only, never the whole line
                     continue
                 line_no = text.count("\n", 0, match.start()) + 1
                 problems.append(f"{rel}:{line_no}: possible {label} ({match.group(0)[:6]}…)")
@@ -165,9 +170,7 @@ def scan_repo_rules() -> list[str]:
 
 
 def cmd_report() -> int:
-    if not STATE.exists():
-        return 0
-    state = json.loads(STATE.read_text("utf-8"))
+    state = _load_state()
     failing = {k: v for k, v in state.items() if not v.get("ok") and time.time() - v.get("at", 0) < REPORT_MAX_AGE_SECONDS}
     if failing:
         print("LegacyLens post-edit checks are failing. Fix these before continuing:")

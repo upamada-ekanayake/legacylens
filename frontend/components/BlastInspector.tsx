@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { refactoringWaves } from "@/lib/graphAlgo";
 import type { CodeEdge, CodeNode, GraphPayload, ImpactReport, RiskLevel, SymbolInfo, SymbolKind } from "@/lib/types";
-import { copyMarkdownReport, exportManifest, exportSarif, useCopyFeedback } from "./ExportMenu";
+import { copyMarkdownReport, copyMermaidDiagram, exportManifest, exportSarif, useCopyFeedback } from "./ExportMenu";
 import { RISK_COLORS, ROLE_COLORS } from "./GraphCanvas";
 import { IconChevronDown, IconCycle, IconDiff, IconDownload, IconFile, IconSparkle, IconSpinner, IconWaves } from "./icons";
 import { containment } from "./Sidebar";
@@ -122,6 +122,8 @@ const KIND_STYLE: Record<SymbolKind, { label: string; className: string }> = {
   variable: { label: "var", className: "bg-slate-100 text-slate-600 ring-slate-200" },
   route: { label: "route", className: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
 };
+/** Used if a newer backend sends a symbol kind this build does not know yet. */
+const FALLBACK_KIND = { label: "sym", className: "bg-slate-100 text-slate-600 ring-slate-200" };
 
 const LANGUAGE_LABEL = { python: "Python", typescript: "TypeScript", javascript: "JavaScript" } as const;
 const SYMBOL_PREVIEW = 8;
@@ -192,8 +194,8 @@ function SymbolList({
                 title={`Show ${s.name} at line ${s.line}`}
                 className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-slate-50 ${s.line === activeLine ? "bg-amber-50" : ""}`}
               >
-                <span className={`w-11 shrink-0 rounded px-1 py-px text-center font-mono text-[10px] ring-1 ${KIND_STYLE[s.kind].className}`}>
-                  {KIND_STYLE[s.kind].label}
+                <span className={`w-11 shrink-0 rounded px-1 py-px text-center font-mono text-[10px] ring-1 ${(KIND_STYLE[s.kind] ?? FALLBACK_KIND).className}`}>
+                  {(KIND_STYLE[s.kind] ?? FALLBACK_KIND).label}
                 </span>
                 <code className={`min-w-0 flex-1 truncate font-mono ${s.exported ? "text-slate-800" : "text-slate-400"}`}>{s.name}</code>
                 {usedNames.has(s.name) && (
@@ -345,6 +347,7 @@ export default function BlastInspector({
     return [...fanIn.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5);
   }, [graph.edges]);
   const [copyState, runCopy] = useCopyFeedback();
+  const [mermaidState, runMermaidCopy] = useCopyFeedback();
 
   const node = selectedId ? nodes.get(selectedId) : undefined;
   const activeImpact = impact && impact.target_id === selectedId ? impact : null;
@@ -409,8 +412,19 @@ export default function BlastInspector({
                       fan-in {fanIn}
                     </span>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => onAskAbout(node.id)}
+                    title="Switch to Archaeologist AI and ask what breaks if this file changes (answer cites the parsed graph)"
+                    className="mt-2 inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-violet-200 bg-violet-50 px-2.5 text-[11px] font-semibold text-violet-700 hover:bg-violet-100"
+                  >
+                    <IconSparkle size={12} /> Ask AI about this file
+                  </button>
                 </div>
-                <div className="flex w-20 shrink-0 flex-col items-center rounded-lg border border-slate-200 px-2 py-1.5">
+                <div
+                  className="flex w-20 shrink-0 flex-col items-center rounded-lg border border-slate-200 px-2 py-1.5"
+                  title="Blast-radius score (heuristic): 20 per direct + 10 per transitive dependent in the parsed graph, capped at 100"
+                >
                   {loading && !activeImpact ? (
                     <IconSpinner size={20} className="my-2 text-sky-500" />
                   ) : activeImpact ? (
@@ -461,7 +475,7 @@ export default function BlastInspector({
                   <IconCycle size={13} /> Circular dependency loop detected
                 </p>
                 <p className="break-words">
-                  Path: <code className="font-mono">{c.nodes.join(" ⇄ ")}</code>. Changes here can ripple back into this file.
+                  Files in the loop: <code className="font-mono">{c.nodes.join(", ")}</code>. Changes here can ripple back into this file.
                 </p>
               </div>
             ))}
@@ -507,14 +521,6 @@ export default function BlastInspector({
             />
             <ImportsSection outgoing={outgoing} external={node.external_imports ?? []} onSelect={onSelect} onFocusSymbol={onFocusSymbol} />
             <RefactoringWaves graph={graph} selectedId={node.id} onSelect={onSelect} />
-
-            <button
-              type="button"
-              onClick={() => onAskAbout(node.id)}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100"
-            >
-              <IconSparkle size={14} /> Ask the Archaeologist about this file
-            </button>
           </>
         )}
       </div>
@@ -529,7 +535,7 @@ export default function BlastInspector({
         >
           <IconDiff size={14} /> Simulate Breaking Diff
         </button>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="flex gap-2 [&>button]:h-8 [&>button]:flex-auto [&>button]:px-2">
           <button
             type="button"
             onClick={() => void runCopy(() => copyMarkdownReport(graph, activeImpact))}
@@ -537,6 +543,14 @@ export default function BlastInspector({
             title="Copy a Markdown blast-radius report for a PR or issue"
           >
             {copyState === "copied" ? "Copied ✓" : copyState === "failed" ? "Copy failed" : "Copy MD"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void runMermaidCopy(() => copyMermaidDiagram(graph, activeImpact))}
+            className="flex h-8 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            title="Copy a GitHub-native Mermaid flowchart (grouped by folder; blast radius and cycles highlighted)"
+          >
+            {mermaidState === "copied" ? "Copied ✓" : mermaidState === "failed" ? "Copy failed" : "Copy Mermaid"}
           </button>
           <button
             type="button"
