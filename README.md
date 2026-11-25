@@ -4,6 +4,12 @@
 
 Built for **Kiroween 2026, Frankenstein category**.
 
+**Live demo:** https://legacylens-eight.vercel.app (no login; the sample loads instantly) · **Backend:** https://legacylens-blqx.onrender.com/health · **Video:** [YouTube link] · **License:** MIT
+
+![Blast radius of backend/auth.py: one direct and two transitive dependents, with the Health 81 HEURISTIC badge and Top hotspot chip in the trace bar](docs/images/blast-radius.png)
+
+> Free-tier note: the backend sleeps when idle, so the first request can take about 45 s. The graph, blast radius and exports keep working from the bundled sample meanwhile.
+
 ## The problem
 
 Opening an unfamiliar or legacy repository raises the same three questions:
@@ -116,7 +122,7 @@ The sample loads automatically. If you change the parser or the sample source, r
 Run the checks:
 
 ```bash
-cd backend && python -m pytest -v                       # API, parser, ingestion, cache tests (live LLM test skips without a key)
+cd backend && python -m pytest -v                       # 91 tests incl. 7 Hypothesis properties (live LLM test skips without a key)
 cd frontend && npm run build && npx tsc --noEmit
 python .kiro/hooks/scripts/legacylens_checks.py release # secrets/repo rules + all of the above
 ```
@@ -143,26 +149,29 @@ Everything is optional. Keys go in git-ignored `.env` files only.
 
 ## How Kiro was used
 
-- **Specs** (`.kiro/specs/legacylens-mvp/`):
-  - `requirements.md` holds user stories with measurable acceptance criteria: sample < 2 s, impact < 3 s, the exact empty-repo message, and the no-key banner text.
-  - `design.md` holds the data contracts, parsing rules, caching and hooks.
-  - `tasks.md` tracks progress.
-  - The specs were tightened before any code was written. `backend/tests/test_e2e_verification.py` checks those acceptance criteria directly.
-- **Steering** (`.kiro/steering/`):
-  - `product.md` sets the main rule: never fabricate symbols, paths or call relationships. That rule is why the parser reports unresolved imports instead of guessing, why the sample graph comes from real source, and why AI citations are checked against the graph.
-  - `tech.md` and `structure.md` fix the stack and the folder layout.
-- **Hooks** (`.kiro/hooks/`): all command hooks run one cross-platform script, `scripts/legacylens_checks.py`.
+Everything here was built in the Kiro IDE. These are the parts of `.kiro/` and what each one did for the project. The full write-up is in [`docs/devpost-submission.md`](docs/devpost-submission.md).
 
-  | Hook | When it runs | What it does |
-  |---|---|---|
-  | `post-edit-backend-check` | A backend `.py` file is saved | Runs pytest |
-  | `post-edit-frontend-check` | A frontend `.ts`/`.tsx` file is saved | Runs `tsc --noEmit` |
-  | `surface-failing-checks` | Each prompt | Shows recent check failures to the agent |
-  | `pre-push-release-gate` | Before any `git push` | Blocks the push on secrets, committed `.env` files, or ignored `.kiro/` or app source |
-  | `api-contract-sync` | `models.py` is saved | Reminds the agent to update `frontend/lib/types.ts` and `design.md` |
+| Kiro feature | Where | What it did for this project |
+|---|---|---|
+| **Specs** | `.kiro/specs/legacylens-mvp/`, `graph-insights/`, `resilience-and-reach/` | Each spec has requirements → design → tasks. The acceptance criteria (sample < 2 s, impact < 3 s, exact error texts) are tested directly in `tests/test_e2e_verification.py`. A spec review found 10 ambiguities before any code was written. |
+| **Steering (all 4 modes)** | `.kiro/steering/` | `product.md`, `tech.md` and `structure.md` are always included. `api-contracts.md` is fileMatch on the model files and embeds them with `#[[file:…]]`. `grounding-and-labels.md` is auto, loaded for scores, AI output or patches. `release-checklist.md` is manual. |
+| **Hooks** | `.kiro/hooks/` + `scripts/legacylens_checks.py` | Type hints + pytest on every backend save, `tsc` on frontend saves, failing checks fed back into the next prompt, a pre-push gate (secrets, `.env`, ignored `.kiro/`, incomplete specs), and an API-contract reminder. |
+| **Custom agent** | `.kiro/agents/grounding-auditor.md` | A read-only reviewer (writes denied, shell limited to git, pytest and the release check). It loads all steering files and audits a change for fabrication, missing heuristic labels and contract drift. |
+| **MCP** | `.kiro/settings/mcp.json` | Filesystem and git servers for workspace and history access. They need `npx` and `uvx` on the PATH. |
+| **Property-based tests** | `backend/tests/test_properties.py` | 7 Hypothesis properties checked against brute-force references, listed in `design.md` §7. Mutation checks confirm they fail on real bugs. |
 
-  The release gate caught a real bug: a template `.gitignore` rule was hiding `frontend/lib/`.
-- **MCP** (`.kiro/settings/mcp.json`): this configures filesystem and git MCP servers so Kiro agents can read the workspace and its history. They need `npx` (Node.js) and `uvx` (uv) on the PATH.
+The main steering rule, *never fabricate symbols, paths or call relationships*, is enforced in five places:
+- the parser lists unresolved imports instead of guessing;
+- the sample graph is real parser output (drift-tested);
+- AI citations are filtered against the graph;
+- AI patches are validated before display;
+- a property test checks that `build_graph` only emits edges and symbols that exist.
+
+The release gate caught a real bug: a template `.gitignore` rule (`lib/`) was hiding `frontend/lib/`.
+
+| Cycle Breaker refactor diff | Mobile drawer |
+|---|---|
+| ![Refactor diff panel with a template patch and Copy Patch button](docs/images/refactor-diff.png) | ![Inspector and AI drawer on a 390 px phone](docs/images/mobile-drawer.png) |
 
 ## License
 
