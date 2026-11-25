@@ -1,5 +1,7 @@
 """GEMINI_API_KEY_FALLBACK: a rate-limited primary key is retried once with the fallback key."""
 
+from collections.abc import Callable
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -16,7 +18,7 @@ GEMINI_OK = {"candidates": [{"content": {"parts": [{"text": "Changing `backend/a
 
 
 @pytest.fixture
-def gemini_env(monkeypatch: pytest.MonkeyPatch):
+def gemini_env(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
     # backend/.env is loaded at import time; isolate from the developer's real keys.
     for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GEMINI_API_KEY_FALLBACK", "GEMINI_MODEL"):
         monkeypatch.delenv(var, raising=False)
@@ -51,13 +53,13 @@ def _ask(question: str) -> dict:
     return response.json()
 
 
-def test_default_gemini_model_is_2_5_flash(gemini_env) -> None:
+def test_default_gemini_model_is_2_5_flash(gemini_env: Callable[[str], None]) -> None:
     provider = agent_engine.get_provider()
     assert provider is not None and provider.name == "gemini" and provider.model == "gemini-2.5-flash"
     assert provider.fallback_key is None
 
 
-def test_rate_limited_primary_retries_with_fallback_key(gemini_env, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_rate_limited_primary_retries_with_fallback_key(gemini_env: Callable[[str], None], monkeypatch: pytest.MonkeyPatch) -> None:
     gemini_env(SECOND)
     used = _mock(monkeypatch, {PRIMARY: 429, SECOND: 200})
     body = _ask("Key fallback: what depends on backend/auth.py?")
@@ -71,7 +73,7 @@ def test_rate_limited_primary_retries_with_fallback_key(gemini_env, monkeypatch:
     assert PRIMARY not in trace and SECOND not in trace  # keys never leak into the trace
 
 
-def test_both_keys_rate_limited_falls_back_to_deterministic(gemini_env, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_both_keys_rate_limited_falls_back_to_deterministic(gemini_env: Callable[[str], None], monkeypatch: pytest.MonkeyPatch) -> None:
     gemini_env(SECOND)
     used = _mock(monkeypatch, {PRIMARY: 429, SECOND: 429})
     body = _ask("Key fallback: both keys exhausted?")
@@ -81,20 +83,20 @@ def test_both_keys_rate_limited_falls_back_to_deterministic(gemini_env, monkeypa
     assert used.count(SECOND) == 2  # retried once per specialist, never looped; narrative skipped
 
 
-def test_no_fallback_key_means_no_retry(gemini_env, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_fallback_key_means_no_retry(gemini_env: Callable[[str], None], monkeypatch: pytest.MonkeyPatch) -> None:
     used = _mock(monkeypatch, {PRIMARY: 429})
     body = _ask("Key fallback: no second key configured?")
     assert body["fallback"] is True and used == [PRIMARY, PRIMARY]
 
 
-def test_non_rate_limit_errors_do_not_use_fallback_key(gemini_env, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_non_rate_limit_errors_do_not_use_fallback_key(gemini_env: Callable[[str], None], monkeypatch: pytest.MonkeyPatch) -> None:
     gemini_env(SECOND)
     used = _mock(monkeypatch, {PRIMARY: 503, SECOND: 200})
     body = _ask("Key fallback: provider outage?")
     assert body["fallback"] is True and SECOND not in used
 
 
-def test_placeholder_or_duplicate_fallback_key_is_ignored(gemini_env) -> None:
+def test_placeholder_or_duplicate_fallback_key_is_ignored(gemini_env: Callable[[str], None]) -> None:
     gemini_env("your-gemini-key-here")
     assert agent_engine.get_provider().fallback_key is None
     gemini_env(PRIMARY)

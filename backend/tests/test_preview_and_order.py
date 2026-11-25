@@ -65,7 +65,7 @@ def test_agent_fact_sheet_includes_computed_refactor_order(monkeypatch: pytest.M
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-fake-1234567890")
     prompts: list[str] = []
 
-    async def fake_llm(provider, system, user):
+    async def fake_llm(provider: agent_engine.Provider, system: str, user: str) -> str:
         prompts.append(user)
         return "Start with `backend/auth.py`."
 

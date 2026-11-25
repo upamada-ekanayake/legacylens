@@ -1,5 +1,7 @@
 """Transient LLM failures (429/quota, timeout) fall back to a graph-grounded answer; config errors don't."""
 
+from collections.abc import Callable
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -21,7 +23,7 @@ def openai_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-fake-1234567890")
 
 
-def _provider(monkeypatch: pytest.MonkeyPatch, handler) -> list[int]:
+def _provider(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]) -> list[int]:
     """Route the real _call_llm through a mock transport; returns a list that counts provider calls."""
     calls: list[int] = []
 
@@ -34,7 +36,7 @@ def _provider(monkeypatch: pytest.MonkeyPatch, handler) -> list[int]:
     return calls
 
 
-def _ask(**extra) -> dict:
+def _ask(**extra: object) -> dict:
     payload = {"question": "What breaks if backend/auth.py changes?", "graph": get_sample_graph().model_dump(), **extra}
     response = client.post("/api/ask", json=payload)
     assert response.status_code == 200

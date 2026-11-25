@@ -1,4 +1,5 @@
 import time
+from collections.abc import Callable
 
 import httpx
 import pytest
@@ -30,7 +31,7 @@ def fake_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 
-def _mock_github(monkeypatch: pytest.MonkeyPatch, handler) -> None:
+def _mock_github(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]) -> None:
     transport = httpx.MockTransport(handler)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)  # never send (or log) a real token to the mock
     monkeypatch.setattr(
@@ -192,7 +193,7 @@ def test_ask_without_api_key_returns_banner(no_api_key: None) -> None:
 
 
 def test_ask_empty_graph_returns_fallback(fake_api_key: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def must_not_call(*args, **kwargs):  # pragma: no cover
+    async def must_not_call(*args: object, **kwargs: object) -> str:  # pragma: no cover
         raise AssertionError("LLM must not be called for an empty graph")
 
     monkeypatch.setattr(agent_engine, "_call_llm", must_not_call)
@@ -206,7 +207,7 @@ def test_ask_empty_graph_returns_fallback(fake_api_key: None, monkeypatch: pytes
 
 
 def test_ask_without_graph_falls_back_to_sample(fake_api_key: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_llm(provider, system, user):
+    async def fake_llm(provider: agent_engine.Provider, system: str, user: str) -> str:
         assert "backend/auth.py" in user  # sample graph facts were supplied
         return "See `backend/auth.py`."
 
@@ -217,7 +218,7 @@ def test_ask_without_graph_falls_back_to_sample(fake_api_key: None, monkeypatch:
 
 
 def test_ask_filters_hallucinated_paths(fake_api_key: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_llm(provider, system, user):
+    async def fake_llm(provider: agent_engine.Provider, system: str, user: str) -> str:
         if "Narrative" in system:
             return "Edit `backend/auth.py` and `backend/ghost.py`; `backend/routes.py` is affected."
         return "note"
@@ -232,7 +233,7 @@ def test_ask_filters_hallucinated_paths(fake_api_key: None, monkeypatch: pytest.
 
 
 def test_ask_llm_failure_returns_readable_error(fake_api_key: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def failing(provider, system, user):
+    async def failing(provider: agent_engine.Provider, system: str, user: str) -> str:
         raise agent_engine.LLMError("The AI provider timed out.")
 
     monkeypatch.setattr(agent_engine, "_call_llm", failing)

@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 
 import httpx
 import pytest
@@ -8,6 +9,7 @@ from app import agent_engine, github_fetcher
 from app.cache import TTLCache
 from app.graph_engine import compute_blast_radius
 from app.main import app
+from app.models import CodeEdge, CodeNode
 from app.parser import build_graph, route_matches, strip_js_comments
 from app.sample_data import SAMPLE_FILES, get_sample_graph
 
@@ -15,11 +17,11 @@ client = TestClient(app)
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 
-def _node(nodes, node_id):
+def _node(nodes: list[CodeNode], node_id: str) -> CodeNode:
     return next(n for n in nodes if n.id == node_id)
 
 
-def _edge(edges, source, target):
+def _edge(edges: list[CodeEdge], source: str, target: str) -> CodeEdge:
     return next(e for e in edges if e.source == source and e.target == target)
 
 
@@ -183,7 +185,7 @@ def test_http_route_links_respect_params_and_methods() -> None:
 # ---------------------------------------------------------------- github ingestion
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, handler) -> list[str]:
+def _install(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]) -> list[str]:
     seen: list[str] = []
 
     def recording(request: httpx.Request) -> httpx.Response:
@@ -198,7 +200,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, handler) -> list[str]:
     return seen
 
 
-def _trees_repo(tree: list[dict], sources: dict[str, str], *, branch: str = "main", tree_status: int = 200):
+def _trees_repo(tree: list[dict], sources: dict[str, str], *, branch: str = "main", tree_status: int = 200) -> Callable[[httpx.Request], httpx.Response]:
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url.startswith(github_fetcher.RAW_ROOT):
@@ -316,7 +318,7 @@ def fake_key(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_repeat_question_uses_answer_cache(fake_key: None, monkeypatch: pytest.MonkeyPatch) -> None:
     prompts: list[str] = []
 
-    async def fake_llm(provider, system, user):
+    async def fake_llm(provider: agent_engine.Provider, system: str, user: str) -> str:
         prompts.append(user)
         return "Changing `backend/auth.py` breaks `backend/routes.py`."
 
@@ -334,7 +336,7 @@ def test_repeat_question_uses_answer_cache(fake_key: None, monkeypatch: pytest.M
 def test_failed_answers_are_not_cached(fake_key: None, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = {"n": 0}
 
-    async def flaky(provider, system, user):
+    async def flaky(provider: agent_engine.Provider, system: str, user: str) -> str:
         calls["n"] += 1
         raise agent_engine.LLMError("The AI provider timed out.")
 

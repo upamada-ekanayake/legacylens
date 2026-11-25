@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LegacyLens repo checks used by the Kiro hooks in .kiro/hooks/.
 
-    python .kiro/hooks/scripts/legacylens_checks.py backend    # pytest (live LLM test excluded)
+    python .kiro/hooks/scripts/legacylens_checks.py backend    # type hints (steering: tech.md) + pytest (live LLM test excluded)
     python .kiro/hooks/scripts/legacylens_checks.py frontend   # tsc --noEmit
     python .kiro/hooks/scripts/legacylens_checks.py report     # print failing checks recorded by the two above
     python .kiro/hooks/scripts/legacylens_checks.py prepush    # PreToolUse gate: blocks `git push` on leaked secrets / repo-rule violations
@@ -14,6 +14,7 @@ Exit codes: 0 ok, 1 check failed, 2 block (prepush/release with secrets or rule 
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -43,6 +44,9 @@ SECRET_PATTERNS = {
 ALLOWLIST = re.compile(r"sk-test-fake|your[_-]?key|example|placeholder", re.I)
 SKIP_SCAN_DIRS = {"node_modules", ".next", "__pycache__", ".pytest_cache", ".git", "dist", "build", ".venv", "venv"}
 MAX_SCAN_BYTES = 1_000_000
+# steering/tech.md: "Python (type hints everywhere)". Enforced on every backend check.
+TYPED_DIRS = ("backend/app", "backend/tests", ".kiro/hooks/scripts")
+SPEC_FILES = ("requirements.md", "design.md", "tasks.md")
 
 
 def _run(cmd: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
@@ -81,12 +85,41 @@ def _node() -> str | None:
 # --------------------------------------------------------------------------- checks
 
 
+def missing_type_hints() -> list[str]:
+    """Functions in TYPED_DIRS without a return annotation or with an unannotated parameter."""
+    problems: list[str] = []
+    for base in TYPED_DIRS:
+        for path in sorted((ROOT / base).rglob("*.py")):
+            if any(part in SKIP_SCAN_DIRS for part in path.parts):
+                continue
+            try:
+                tree = ast.parse(path.read_text("utf-8-sig"), filename=str(path))  # -sig: a BOM is valid Python
+            except (OSError, SyntaxError) as exc:
+                problems.append(f"{path.relative_to(ROOT).as_posix()}: cannot parse ({exc})")
+                continue
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                params = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+                params += [a for a in (node.args.vararg, node.args.kwarg) if a is not None]
+                untyped = [a.arg for a in params if a.annotation is None and a.arg not in ("self", "cls")]
+                gaps = ([f"params {', '.join(untyped)}"] if untyped else []) + (["return"] if node.returns is None else [])
+                if gaps:
+                    rel = path.relative_to(ROOT).as_posix()
+                    problems.append(f"{rel}:{node.lineno}: {node.name}() missing type hints ({'; '.join(gaps)})")
+    return problems
+
+
 def check_backend(record: bool = True) -> bool:
+    hints = missing_type_hints()
+    if hints:
+        print("[backend] type hints FAILED (steering/tech.md: type hints everywhere)\n- " + "\n- ".join(hints[:30]))
     code, out = _run([sys.executable, "-m", "pytest", "-q", "-k", "not live", "-p", "no:cacheprovider"], BACKEND, 300)
-    ok = code == 0
-    print(f"[backend] pytest {'passed' if ok else 'FAILED'}\n{_tail(out, 8 if ok else 30)}")
+    ok = code == 0 and not hints
+    print(f"[backend] pytest {'passed' if code == 0 else 'FAILED'}\n{_tail(out, 8 if code == 0 else 30)}")
     if record:
-        _record("backend", ok, out)
+        detail = ("Missing type hints:\n- " + "\n- ".join(hints[:30]) + "\n\n" if hints else "") + out
+        _record("backend", ok, detail)
     return ok
 
 
@@ -147,9 +180,23 @@ def scan_repo_rules() -> list[str]:
     code, out = _run(["git", "check-ignore", "-q", ".kiro/steering/product.md"], ROOT, 30)
     if code == 0:
         problems.append(".kiro/ is git-ignored; it is part of the deliverable and must stay committed")
+    # Hackathon rule: no .kiro sub-folder may be git-ignored either (generated __pycache__ aside).
+    code, out = _run(["git", "ls-files", "-o", "-i", "--exclude-standard", "--", ".kiro"], ROOT, 30)
+    if code == 0:
+        problems.extend(
+            f"{line}: file under .kiro/ is git-ignored (the whole .kiro/ tree must be committed)"
+            for line in out.splitlines()
+            if line.strip() and "__pycache__" not in line
+        )
     for required in (".kiro/steering/product.md", ".kiro/specs/legacylens-mvp/tasks.md", "LICENSE"):
         if not (ROOT / required).exists():
             problems.append(f"missing required file: {required}")
+    # steering/structure.md: every feature spec folder carries the full requirements -> design -> tasks set.
+    specs = ROOT / ".kiro" / "specs"
+    for spec in sorted(p for p in specs.iterdir() if p.is_dir()) if specs.exists() else []:
+        for name in SPEC_FILES:
+            if not (spec / name).exists():
+                problems.append(f".kiro/specs/{spec.name}/{name}: missing (each spec needs {', '.join(SPEC_FILES)})")
     # App source that must never be git-ignored (a stray template rule once hid frontend/lib/).
     sources = [
         p.relative_to(ROOT).as_posix()
@@ -227,4 +274,5 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.dont_write_bytecode = True  # keep generated files out of .kiro/
     sys.exit(main(sys.argv))

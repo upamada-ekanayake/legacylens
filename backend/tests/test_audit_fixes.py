@@ -1,5 +1,7 @@
 """Regression tests for issues found in the pre-deployment audit."""
 
+from collections.abc import Callable
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -8,7 +10,7 @@ from app import github_fetcher
 from app.agent_engine import extract_references
 from app.cache import env_seconds
 from app.main import app
-from app.models import GraphPayload
+from app.models import CodeNode, GraphPayload
 from app.parser import build_graph, line_count
 from app.sample_data import get_sample_graph
 
@@ -16,7 +18,7 @@ client = TestClient(app)
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 
-def _node(nodes, node_id):
+def _node(nodes: list[CodeNode], node_id: str) -> CodeNode:
     return next(n for n in nodes if n.id == node_id)
 
 
@@ -79,7 +81,7 @@ def test_mjs_and_cjs_are_supported() -> None:
 # ---------------------------------------------------------------- ingestion
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, handler) -> list[str]:
+def _install(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]) -> list[str]:
     seen: list[str] = []
 
     def recording(request: httpx.Request) -> httpx.Response:
