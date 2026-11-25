@@ -35,9 +35,11 @@
   - [x] Reliability: deterministic graph-grounded fallback on LLM 429/quota/timeout/5xx (never cached); quick finder (`/`, `Ctrl+K`); edge relationship cards; mutual-import edges no longer overlap.
   - [x] Instant first paint (bundled, drift-tested sample snapshot), optimistic in-browser blast radius with background engine sync and cold-start retries, What-if simulator (symbol/route + Cycle Breaker), cross-language bridges, refactoring waves, Midnight Lab theme.
   - [x] Judge audit: honesty fixes (simulator "no matched reference" caveat, partial cycle plans, heuristic risk label, cycle members listed as a set), parse-error warnings, `.mjs`/`.cjs`, slashed branches, posted-graph caps, `.env` loading, error boundary, in-browser/engine impact parity test; Top hotspot chip; "Ask AI about this file" and "Ask AI how to break cycle" actions; edge-card placement, Markdown nested emphasis, chat scroll-to-question; real-browser review at 1440x900 and 1280x800.
+  - Later features have their own specs: `.kiro/specs/graph-insights/` and `.kiro/specs/resilience-and-reach/`.
   - [x] Stability + features: `GEMINI_API_KEY_FALLBACK` retry on 429, `@/` / `~/` alias resolution, mobile inspector drawer; architecture health badge (HEURISTIC), Copy Mermaid, Cycle Breaker "Generate Refactor Diff" with validated AI draft and `git apply`-tested deterministic template.
-  - [ ] Deploy backend to Render/Railway (`CORS_ORIGINS`, LLM key, optional `GITHUB_TOKEN`); confirm `/health`.
-  - [ ] Deploy frontend to Vercel with `NEXT_PUBLIC_API_URL` set before build; smoke-test sample, a real repo URL, impact and ask.
-  - [ ] Record < 3 min YouTube demo (sample → click `auth.py` → symbols/usage → Copy Markdown → ask AI → real repo URL).
-  - [ ] Write the Kiro write-up (specs, steering, hooks) and bonus blog post.
+  - [x] Deploy backend to Render (https://legacylens-blqx.onrender.com): `/health` ok, `/api/status` reports gemini-3.5-flash, a live `/api/ask` answered with citations (no 404/429).
+  - [x] Deploy frontend to Vercel (https://legacylens-eight.vercel.app): the prerendered page shows the sample graph and the `Health 81 HEURISTIC` badge.
+  - [ ] Record < 3 min YouTube demo (script: `docs/demo-script.md`).
+  - [x] Kiro write-up draft: `docs/devpost-submission.md` (specs, steering modes, hooks, custom agent, MCP, PBT, powers).
+  - [ ] Publish the bonus blog post (must mention Kiroween 2026) and the `#KiroweenHackathon26` social post.
   - [ ] Submit on Devpost before the deadline.
