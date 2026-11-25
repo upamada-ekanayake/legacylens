@@ -1,5 +1,6 @@
 """GEMINI_API_KEY_FALLBACK: a rate-limited primary key is retried once with the fallback key."""
 
+import json
 from collections.abc import Callable
 
 import httpx
@@ -101,3 +102,24 @@ def test_placeholder_or_duplicate_fallback_key_is_ignored(gemini_env: Callable[[
     assert agent_engine.get_provider().fallback_key is None
     gemini_env(PRIMARY)
     assert agent_engine.get_provider().fallback_key is None
+
+
+def test_timeout_does_not_use_fallback_key_and_never_leaks_keys(
+    gemini_env: Callable[[str], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gemini_env(SECOND)
+    used: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        used.append(request.headers["x-goog-api-key"])
+        raise httpx.ReadTimeout("slow provider", request=request)
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(agent_engine.httpx, "AsyncClient", lambda **kw: _REAL_ASYNC_CLIENT(transport=transport, **kw))
+    body = _ask("Key fallback: provider times out?")
+
+    assert body["fallback"] is True and body["error"] is None
+    assert SECOND not in used and used == [PRIMARY, PRIMARY]  # one try per specialist, no key swap
+    assert "timed out" in " ".join(body["agent_trace"])
+    dumped = json.dumps(body)
+    assert PRIMARY not in dumped and SECOND not in dumped
