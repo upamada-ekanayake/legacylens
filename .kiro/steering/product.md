@@ -1,3 +1,7 @@
+---
+inclusion: always
+---
+
 # LegacyLens Product Steering
 
 ## Vision
