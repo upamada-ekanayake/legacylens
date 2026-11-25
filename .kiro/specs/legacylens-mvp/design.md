@@ -69,9 +69,24 @@ Source of truth: `backend/app/models.py`; mirrored in `frontend/lib/types.ts`. N
 All command hooks call `python .kiro/hooks/scripts/legacylens_checks.py <cmd>` (stdlib only, cross-shell).
 | Hook | Trigger | Does |
 |---|---|---|
-| `post-edit-backend-check` | PostFileSave `backend/{app,tests}/*.py` | pytest (live LLM test excluded); result recorded in the OS temp dir |
+| `post-edit-backend-check` | PostFileSave `backend/{app,tests}/*.py` | type-hint check (steering `tech.md`: "type hints everywhere") + pytest (live LLM test excluded); result recorded in the OS temp dir |
 | `post-edit-frontend-check` | PostFileSave `frontend/{app,components,lib}/*.ts(x)` | `tsc --noEmit`; result recorded |
 | `surface-failing-checks` | UserPromptSubmit | prints recorded failures (last 6 h) into the agent context; silent when green |
-| `pre-push-release-gate` | PreToolUse (shell tools) | on `git push` only: blocks (exit 2) on secret patterns, committed `.env` files, git-ignored `.kiro/` or app source |
+| `pre-push-release-gate` | PreToolUse (shell tools) | on `git push` only: blocks (exit 2) on secret patterns, committed `.env` files, any git-ignored file under `.kiro/`, a spec folder missing requirements/design/tasks, or git-ignored app source |
 | `api-contract-sync` | PostFileSave `backend/app/models.py` | agent prompt: mirror changes in `frontend/lib/types.ts` and §2 |
 Manual full gate: `python .kiro/hooks/scripts/legacylens_checks.py release` (repo rules + backend tests + frontend typecheck & build).
+
+## 7. Correctness Properties (property-based tests)
+Checked with Hypothesis in `backend/tests/test_properties.py` on random graphs and repos (cycles, self-loops, edges to files outside the analyzed set). Each property is compared with a brute-force reference.
+
+| # | Property | Validates |
+|---|---|---|
+| 1 | For every file, direct dependents are exactly the importers of that file, and transitive dependents are exactly the other files that reach it; neither includes the target or a file outside the graph; the risk score follows the documented formula; symbol usage lists only names the dependent's edge carries | US-2 blast radius |
+| 2 | `find_cycles` returns exactly the strongly connected components with more than one file (plus self-loops), each file in at most one cycle | US-2 cycle handling |
+| 3 | `dependency_order` lists every file once, keeps each cycle in one step, and places every dependency in an earlier or the same step | §3 safe refactoring order |
+| 4 | `build_graph` emits only files it was given, no self-edges, and edge symbols that are defined in the target file | US-2 + steering "never fabricate" |
+| 5 | Route matching is reflexive when a path has a literal segment, never matches different segment counts, and treats `{id}`/`<int:id>`/`:id`/`${…}` as wildcards | US-2 HTTP `calls` edges |
+| 6 | Comment stripping keeps every newline (real line numbers) and every string literal | US-2 real line numbers |
+| 7 | The in-browser blast radius (`graphAlgo.ts`) equals the engine's on random graphs | §4 instant first paint |
+
+Mutation check: breaking the BFS "known file" guard fails property 1, and attaching undefined imported names to edges fails property 4.
