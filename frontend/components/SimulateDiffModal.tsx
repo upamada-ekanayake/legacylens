@@ -5,7 +5,7 @@ import { copyText } from "@/lib/clipboard";
 import { cycleBreakPlan, cyclePath, symbolImpact } from "@/lib/graphAlgo";
 import { askArchaeologist } from "@/lib/api";
 import { breakCycleQuestion, refactorDiffQuestion } from "@/lib/questions";
-import { buildExtractionTemplate, contractsPath, pickExtractionCut, validateAiPatch, type TemplateResult } from "@/lib/refactorDiff";
+import { contractsPath, planExtraction, validateAiPatch, type TemplateResult } from "@/lib/refactorDiff";
 import type { CodeEdge, GraphPayload, SymbolKind } from "@/lib/types";
 import { IconCycle, IconDiff, IconSparkle, IconSpinner, IconX } from "./icons";
 
@@ -426,12 +426,13 @@ type AiOutcome = { patch: string } | { reason: string } | null;
  * rate-limited, or an invalid reply) shows the deterministic template built from parsed source.
  */
 function RefactorDiffPanel({ graph, path, cuts }: { graph: GraphPayload; path: string[]; cuts: CodeEdge[] }) {
-  const cut = useMemo(() => pickExtractionCut(graph, cuts), [graph, cuts]);
+  const plan = useMemo(() => planExtraction(graph, cuts, path), [graph, cuts, path]);
+  const cut = plan?.cut ?? null;
   const newFile = useMemo(() => {
     const target = cut && graph.nodes.find((n) => n.id === cut.edge.target);
     return target ? contractsPath(target) : null;
   }, [cut, graph.nodes]);
-  const template = useMemo<TemplateResult | null>(() => (cut ? buildExtractionTemplate(graph, cut, path) : null), [cut, graph, path]);
+  const template: TemplateResult | null = plan?.template ?? null;
   const [ai, setAi] = useState<AiOutcome>(null);
   const [preferTemplate, setPreferTemplate] = useState(false);
   const [copied, setCopied] = useState<"idle" | "ok" | "fail">("idle");

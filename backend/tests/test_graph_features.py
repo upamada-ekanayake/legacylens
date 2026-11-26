@@ -207,3 +207,33 @@ def test_architecture_health_matches_the_documented_formula() -> None:
         expected = math.floor(0.5 + 100 - 50 * len(cyclic) / n - 35 * avg - 15 * (bridges / len(graph.edges) if graph.edges else 0))
         assert health["score"] == max(0, min(100, expected)), (graph.repo_name, health)
         assert health["cycleFiles"] == len(cyclic) and health["bridges"] == bridges
+
+
+def test_template_reports_definitions_past_the_preview_instead_of_crashing() -> None:
+    # Regression: psf/requests crashed the workbench. Source previews stop at 400 lines, and the
+    # template read past the end when a moved definition lived further down the file.
+    filler = "".join(f"# padding line {i}\n" for i in range(420))  # comments: no symbols, so the 80-symbol cap is not hit
+    graph = _graph(
+        {
+            "pkg/__init__.py": "",
+            "pkg/models.py": "from pkg.service import run\n" + filler + "\n\ndef make_user(name):\n    return name\n",
+            "pkg/service.py": "from pkg.models import make_user\n" + filler + "\n\ndef run():\n    return make_user('ada')\n",
+        }
+    )
+    models = next(n for n in graph.nodes if n.id == "pkg/models.py")
+    assert models.source_preview_truncated  # the definition really is outside the preview
+    template = _run(graph)["template"]
+    assert template["ok"] is False and "past the analyzed part" in template["reason"], template
+
+
+def test_template_falls_back_to_a_cut_whose_definitions_fit(tmp_path: Path) -> None:
+    filler = "".join(f"# padding line {i}\n" for i in range(420))
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/models.py": "from pkg.service import run\n" + filler + "\n\ndef make_user(name):\n    return name\n",
+        "pkg/service.py": "from pkg.models import make_user\n\n\ndef run():\n    return 42\n",
+    }
+    template = _run(_graph(files))["template"]
+    assert template["ok"], template
+    assert template["moved"] == ["run"] and template["newFile"] == "pkg/service_contracts.py"
+    assert _graph(_apply(tmp_path, files, template["patch"])).cycles == []

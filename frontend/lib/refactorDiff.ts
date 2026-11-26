@@ -18,16 +18,43 @@ export interface ExtractionCut {
   names: string[];
 }
 
-/** First cut import (in plan order) that references named, movable definitions. */
-export function pickExtractionCut(graph: GraphPayload, cuts: CodeEdge[]): ExtractionCut | null {
+/** Cut imports (in plan order) that reference named, movable definitions. */
+export function extractionCuts(graph: GraphPayload, cuts: CodeEdge[]): ExtractionCut[] {
   const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
+  const out: ExtractionCut[] = [];
   for (const edge of cuts) {
     if (edge.relation !== "imports" || !edge.symbols?.length) continue;
     const defined = new Map((nodes.get(edge.target)?.symbols ?? []).map((s) => [s.name, s]));
     const names = edge.symbols.filter((name) => defined.has(name) && defined.get(name)!.kind !== "route");
-    if (names.length) return { edge, names };
+    if (names.length) out.push({ edge, names });
   }
-  return null;
+  return out;
+}
+
+/**
+ * The first cut whose definitions can be copied from the analyzed source, with its template.
+ * If none can, the first cut and the reason (so the AI can still be asked about it).
+ */
+export function pickExtractionCut(graph: GraphPayload, cuts: CodeEdge[], cyclePath: string[] = []): ExtractionCut | null {
+  return planExtraction(graph, cuts, cyclePath)?.cut ?? null;
+}
+
+export function planExtraction(
+  graph: GraphPayload,
+  cuts: CodeEdge[],
+  cyclePath: string[],
+): { cut: ExtractionCut; template: TemplateResult } | null {
+  const candidates = extractionCuts(graph, cuts);
+  let first: { cut: ExtractionCut; template: TemplateResult } | null = null;
+  for (const cut of candidates) {
+    const template = buildExtractionTemplate(graph, cut, cyclePath);
+    if (template.ok) return { cut, template };
+    first ??= { cut, template };
+  }
+  if (first && candidates.length > 1 && !first.template.ok) {
+    first = { ...first, template: { ok: false, reason: `None of the ${candidates.length} cut imports has its definitions inside the analyzed source. ${first.template.reason}` } };
+  }
+  return first;
 }
 
 const dirname = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
@@ -56,10 +83,21 @@ const isTrailingNoise = (line: string, python: boolean) => {
   return t === "" || (python ? t.startsWith("@") || t.startsWith("#") : t.startsWith("//") || t.startsWith("/*") || t.startsWith("*"));
 };
 
-/** 1-based inclusive line range of a top-level definition, bounded by the next parsed symbol. */
-function definitionRange(sym: SymbolInfo, symbols: SymbolInfo[], lines: string[], python: boolean): [number, number] | null {
+/**
+ * 1-based inclusive line range of a top-level definition, bounded by the next parsed symbol.
+ * Null when the definition is not fully inside the analyzed preview (previews stop at 400 lines),
+ * so a template never copies a partial definition.
+ */
+function definitionRange(
+  sym: SymbolInfo,
+  symbols: SymbolInfo[],
+  lines: string[],
+  python: boolean,
+  truncated: boolean,
+): [number, number] | null {
+  if (!Number.isInteger(sym.line) || sym.line < 1 || sym.line > lines.length) return null;
   let start = sym.line;
-  if (python) while (start > 1 && lines[start - 2].trimStart().startsWith("@")) start--;
+  if (python) while (start > 1 && (lines[start - 2] ?? "").trimStart().startsWith("@")) start--;
   const next = symbols.filter((s) => s.line > sym.line).reduce((m, s) => Math.min(m, s.line), Infinity);
   let end = Number.isFinite(next) ? next - 1 : lines.length;
   if (python) {
@@ -89,6 +127,7 @@ function definitionRange(sym: SymbolInfo, symbols: SymbolInfo[], lines: string[]
   }
   while (end > sym.line && isTrailingNoise(lines[end - 1] ?? "", python)) end--;
   if (end > lines.length) return null; // definition runs past the analyzed preview
+  if (truncated && end >= lines.length) return null; // it may continue beyond the preview
   return [start, end];
 }
 
@@ -174,7 +213,16 @@ export type TemplateResult =
   | { ok: true; patch: string; newFile: string; moved: string[]; notes: string[] }
   | { ok: false; reason: string };
 
+/** Never throws: an unexpected input shape becomes an explained "no template" result, not a crashed page. */
 export function buildExtractionTemplate(graph: GraphPayload, cut: ExtractionCut, cyclePath: string[]): TemplateResult {
+  try {
+    return buildTemplate(graph, cut, cyclePath);
+  } catch (err) {
+    return { ok: false, reason: `Could not build a template from the parsed source (${err instanceof Error ? err.message : "unexpected input"}).` };
+  }
+}
+
+function buildTemplate(graph: GraphPayload, cut: ExtractionCut, cyclePath: string[]): TemplateResult {
   const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
   const source = nodes.get(cut.edge.source);
   const target = nodes.get(cut.edge.target);
@@ -188,7 +236,7 @@ export function buildExtractionTemplate(graph: GraphPayload, cut: ExtractionCut,
   const ranges: { name: string; range: [number, number] }[] = [];
   for (const name of cut.names) {
     const sym = symbols.find((s) => s.name === name);
-    const range = sym && definitionRange(sym, symbols, lines, python);
+    const range = sym && definitionRange(sym, symbols, lines, python, Boolean(target.source_preview_truncated));
     if (!range) return { ok: false, reason: `The definition of ${name} extends past the analyzed part of ${target.id}.` };
     ranges.push({ name, range });
   }

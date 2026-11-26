@@ -3,7 +3,7 @@
 // Used by backend/tests/test_graph_features.py. Requires Node >= 22.18 (built-in TypeScript type stripping).
 import { architectureHealth, cycleBreakPlan, cyclePath, localBlastRadius } from "../lib/graphAlgo.ts";
 import { buildMermaid } from "../lib/mermaid.ts";
-import { buildExtractionTemplate, pickExtractionCut, validateAiPatch } from "../lib/refactorDiff.ts";
+import { planExtraction, validateAiPatch } from "../lib/refactorDiff.ts";
 
 const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);
@@ -14,8 +14,8 @@ let template = null;
 if (graph.cycles.length) {
   const cycle = graph.cycles[0];
   const plan = cycleBreakPlan(cycle, graph.edges);
-  const cut = pickExtractionCut(graph, plan.singleCuts.length ? plan.singleCuts : plan.cutSet);
-  template = cut ? buildExtractionTemplate(graph, cut, cyclePath(cycle, graph.edges)) : { ok: false, reason: "no cut" };
+  const picked = planExtraction(graph, plan.singleCuts.length ? plan.singleCuts : plan.cutSet, cyclePath(cycle, graph.edges));
+  template = picked ? picked.template : { ok: false, reason: "no cut" };
 }
 const newFile = template?.ok ? template.newFile : "x";
 process.stdout.write(
