@@ -180,3 +180,25 @@ def test_oversized_posted_graphs_are_rejected() -> None:
     graph = get_sample_graph().model_dump()
     graph["nodes"] = graph["nodes"] * 101  # 505 nodes
     assert client.post("/api/ask", json={"question": "x", "graph": graph}).status_code == 422
+
+
+def test_importing_a_submodule_does_not_depend_on_the_package_init() -> None:
+    # `from . import sessions` depends on pkg/sessions.py only. It used to add a symbol-less edge to
+    # pkg/__init__.py as well, which invented loops (psf/requests showed 11 files in a cycle, not 8).
+    _, edges, cycles = build_graph(
+        {
+            "pkg/__init__.py": "__version__ = '1'\nfrom .api import get\n",
+            "pkg/api.py": "from . import sessions\nfrom . import __version__\n\ndef get():\n    return sessions.send()\n",
+            "pkg/sessions.py": "def send():\n    return 1\n",
+            "pkg/models.py": "from . import sessions\n",
+            "pkg/everything.py": "from . import *\n",
+            "app.py": "import pkg\nfrom pkg import sessions, api\n",
+        }
+    )
+    pairs = {(e.source, e.target): e.symbols for e in edges}
+    assert ("pkg/models.py", "pkg/sessions.py") in pairs and ("pkg/models.py", "pkg/__init__.py") not in pairs
+    assert ("pkg/api.py", "pkg/__init__.py") in pairs  # `__version__` really comes from the package, so this edge stays
+    assert ("pkg/everything.py", "pkg/__init__.py") in pairs  # a star import can pull anything from it
+    assert ("app.py", "pkg/__init__.py") in pairs  # `import pkg` loads the package
+    assert {("app.py", "pkg/sessions.py"), ("app.py", "pkg/api.py")} <= set(pairs)
+    assert [c.nodes for c in cycles] == [["pkg/__init__.py", "pkg/api.py"]]  # only the real loop (via __version__)

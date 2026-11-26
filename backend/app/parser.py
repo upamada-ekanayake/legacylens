@@ -529,20 +529,25 @@ def _resolve_python(
     targets: dict[str, set[str]] = {}
     aliases: dict[str, str] = {}
     module_file = _lookup(module, imp.level, exact, suffix)
-    if module_file:
-        targets.setdefault(module_file, set())
     if imp.names:
+        # `from pkg import sub` where `sub` is a module depends on pkg/sub.py, not on pkg/__init__.py
+        # (Python loads every package's __init__ implicitly). The package file is only a target when
+        # a name really comes from it, or for `import *`.
         for name, asname in imp.names:
             if name == "*":
+                if module_file:
+                    targets.setdefault(module_file, set())
                 continue
             submodule = _lookup(f"{module}.{name}" if module else name, imp.level, exact, suffix)
             if submodule:
                 targets.setdefault(submodule, set())
                 aliases[asname or name] = submodule
             elif module_file:
-                targets[module_file].add(name)
-    elif module_file and imp.alias:
-        aliases[imp.alias] = module_file
+                targets.setdefault(module_file, set()).add(name)
+    elif module_file:
+        targets.setdefault(module_file, set())
+        if imp.alias:
+            aliases[imp.alias] = module_file
 
     targets.pop(path, None)
     return targets, {k: v for k, v in aliases.items() if v != path}
