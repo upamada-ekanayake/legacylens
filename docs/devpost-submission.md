@@ -84,7 +84,7 @@ The release gate caught a real bug: a template `.gitignore` rule (`lib/`) was si
 
 **MCP.** `.kiro/settings/mcp.json` configures the filesystem and git MCP servers. Kiro could read repository history and the working tree through them, which helped when tracing regressions across commits. **[Add the powers' MCP servers you actually used, e.g. Context7 for Next.js 16 / FastAPI docs.]**
 
-**Property-based testing.** `backend/tests/test_properties.py` checks seven Hypothesis properties against brute-force references on random graphs (cycles, self-loops, edges to files outside the repo). They cover blast radius = reachability, cycles = strongly connected components, dependency order, "the parser never fabricates files or symbols", route matching, comment stripping that keeps line numbers, and browser/engine parity. We confirmed the properties have teeth with mutation checks: breaking the BFS "known file" guard, or letting the parser attach undefined imported names to edges, each makes a property fail immediately with a minimal counterexample.
+**Property-based testing.** `backend/tests/test_properties.py` checks nine Hypothesis properties against brute-force references on random graphs (cycles, self-loops, edges to files outside the repo). They cover blast radius = reachability, cycles = strongly connected components, dependency order, "the parser never fabricates files or symbols", route matching, comment stripping that keeps line numbers, browser/engine parity, the top-hotspot choice, and the Cycle Breaker plan (so "Verified" vs "Partial plan" is honest). We confirmed the properties have teeth with mutation checks: breaking the BFS "known file" guard, or letting the parser attach undefined imported names to edges, each makes a property fail immediately with a minimal counterexample. The first mutation check of the Cycle Breaker property passed when it should have failed, because random graphs rarely contain nested loops, so we added a generator for dense 2–5 file graphs; now it catches the bug.
 
 **Kiro powers.** **[List the powers you actually used, e.g. Context7 for up-to-date Next.js 16 docs, since Next 16 changed APIs we would otherwise have guessed at.]**
 
@@ -100,7 +100,7 @@ The release gate caught a real bug: a template `.gitignore` rule (`lib/`) was si
 ## Accomplishments we're proud of
 
 - No fabricated relationship anywhere in the product. This is enforced by tests, including a property test, rather than just promised.
-- 91 backend tests (7 of them property-based) and 138 browser end-to-end checks.
+- 96 backend tests (9 of them property-based) and 138 browser end-to-end checks.
 - A refactor patch that applies with `git apply`, breaks a real cycle and still runs.
 
 ## What we learned

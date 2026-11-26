@@ -95,7 +95,7 @@ def test_cycles_are_exactly_the_strongly_connected_components(graph: tuple[list[
     assert [c.nodes for c in cycles] == sorted(c.nodes for c in cycles)
 
 
-# Property 3. Validates: design.md "Safe refactoring order" (dependencies first, cycles as one step).
+# Property 3. Validates: design.md "Dependency-first refactoring order" (dependencies first, cycles as one step).
 @given(graphs())
 def test_dependency_order_puts_every_dependency_first(graph: tuple[list[CodeNode], list[CodeEdge]]) -> None:
     nodes, edges = graph
@@ -203,3 +203,103 @@ def test_browser_blast_radius_equals_engine_on_random_graphs(graph: tuple[list[C
     by_id: dict[str, dict] = defaultdict(dict, browser)
     for n in nodes:
         assert by_id[n.id] == compute_blast_radius(n.id, payload.nodes, payload.edges).model_dump(), n.id
+
+
+# --------------------------------------------------------------------------- frontend graph insights
+# Properties 8 and 9 run frontend/lib/graphAlgo.ts through frontend/scripts/graph-features.mjs.
+
+FEATURES_SCRIPT = PARITY_SCRIPT.parent / "graph-features.mjs"
+
+
+@st.composite
+def parsed_graphs(draw: st.DrawFn, max_nodes: int = 7) -> GraphPayload:
+    """Graphs as the API sends them: unique edges between analyzed files, cycles from find_cycles."""
+    nodes, edges = draw(graphs(max_nodes=max_nodes))
+    known = {n.id for n in nodes}
+    seen: set[tuple[str, str]] = set()
+    unique: list[CodeEdge] = []
+    for e in edges:
+        if e.source in known and e.target in known and e.source != e.target and (e.source, e.target) not in seen:
+            seen.add((e.source, e.target))
+            unique.append(e)
+    return GraphPayload(source_type="github", repo_name="pbt/random", nodes=nodes, edges=unique, cycles=find_cycles(nodes, unique))
+
+
+def _features(graph: GraphPayload) -> dict | None:
+    node = node_binary()
+    if node is None or not FEATURES_SCRIPT.exists():
+        return None  # Node >= 22.18 unavailable: the frontend graph tests skip in test_graph_features.py
+    payload = json.dumps({"graph": json.loads(graph.model_dump_json()), "impactTarget": None, "aiAnswers": []})
+    proc = subprocess.run(
+        [node, str(FEATURES_SCRIPT)], input=payload, capture_output=True, text=True, encoding="utf-8", timeout=60
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def _files_in_cycles(members: list[str], edges: list[CodeEdge]) -> int:
+    """Brute force: members that lie in a strongly connected component of more than one file."""
+    reach = _reachability(members, [e for e in edges if e.source in members and e.target in members])
+    return sum(1 for a in members if any(b != a and b in reach[a] and a in reach[b] for b in members))
+
+
+# Property 8. Validates: graph-insights GI-1 (top hotspot = largest reach, documented tie-breaks).
+@settings(max_examples=30, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(parsed_graphs())
+def test_top_hotspot_is_the_argmax_of_reach(graph: GraphPayload) -> None:
+    out = _features(graph)
+    if out is None:
+        return
+    ids = [n.id for n in graph.nodes]
+    reach = _reachability(ids, graph.edges)
+    best: tuple | None = None
+    for i in ids:
+        affected = [j for j in ids if j != i and i in reach[j]]
+        direct = len({e.source for e in graph.edges if e.target == i})
+        risk = min(100, 20 * direct + 10 * (len(affected) - direct))
+        # larger reach, then risk, then direct count win; then the smaller path in code-point order
+        key = (len(affected), risk, direct, [-ord(c) for c in i])
+        if affected and (best is None or key > best[0]):
+            best = (key, i, direct, len(affected) - direct, risk)
+    if best is None:
+        assert out["hotspot"] is None
+    else:
+        _, i, direct, transitive, risk = best
+        assert out["hotspot"] == {"id": i, "direct": direct, "transitive": transitive, "riskScore": risk}
+
+
+@st.composite
+def cyclic_graphs(draw: st.DrawFn) -> GraphPayload:
+    """Dense graphs on 2-5 files: nested and overlapping loops, where wrong cut logic shows up."""
+    n = draw(st.integers(min_value=2, max_value=5))
+    ids = [f"pkg/m{i}.py" for i in range(n)]
+    pairs = [(a, b) for a in ids for b in ids if a != b]
+    chosen = draw(st.lists(st.sampled_from(pairs), min_size=2, max_size=len(pairs), unique=True))
+    nodes = [_file_node(i) for i in ids]
+    edges = [CodeEdge(source=a, target=b, relation="imports", symbols=sorted(set(draw(st.lists(NAMES, max_size=2))))) for a, b in chosen]
+    return GraphPayload(source_type="github", repo_name="pbt/cyclic", nodes=nodes, edges=edges, cycles=find_cycles(nodes, edges))
+
+
+# Property 9. Validates: graph-insights GI-4 ("Verified" cuts really break the loop; "Partial plan" is honest).
+@settings(max_examples=60, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(st.one_of(cyclic_graphs(), parsed_graphs()))
+def test_cycle_break_plan_matches_brute_force(graph: GraphPayload) -> None:
+    out = _features(graph)
+    if out is None:
+        return
+    assert len(out["plans"]) == len(graph.cycles)
+    for cycle, plan in zip(graph.cycles, out["plans"]):
+        members = cycle.nodes
+        internal = [i for i, e in enumerate(graph.edges) if e.source in members and e.target in members]
+        assert plan["internalEdgeCount"] == len(internal)
+        keep = lambda cut: [graph.edges[i] for i in internal if i not in cut]  # noqa: E731
+        # every single cut is real, and no single cut is missed
+        assert set(plan["singleCuts"]) == {i for i in internal if _files_in_cycles(members, keep({i})) == 0}
+        if plan["singleCuts"]:
+            assert plan["cutSet"] == [] and plan["remainingCyclicFiles"] == 0
+            continue
+        cut = set(plan["cutSet"])
+        assert cut <= set(internal) and len(cut) == len(plan["cutSet"]) <= 12
+        assert plan["remainingCyclicFiles"] == _files_in_cycles(members, keep(cut))
+        if len(cut) < 12:  # the greedy only stops early when the loop is fully broken
+            assert plan["remainingCyclicFiles"] == 0
