@@ -13,5 +13,15 @@
   - `buildMermaid()`; "Copy Mermaid" in the inspector bar and Export menu; edge-count and class assertions in tests.
 - [x] **7. Generate Refactor Diff** (GI-5)
   - `refactorDiff.ts` template + AI patch validation; `RefactorDiffPanel` with Copy Patch; `git apply` + re-parse + run tests for Python and TypeScript.
-- [ ] **8. Live check on the deployed site**
-  - On https://legacylens-eight.vercel.app: the health badge, Copy Mermaid, and Generate Refactor Diff on the `requests` preset (checklist: `#release-checklist`).
+- [x] **8. Live check on the deployed site**
+  - On https://legacylens-eight.vercel.app with the Render backend (15/15 browser checks):
+    - the health badge on the sample (81, breakdown) and on `requests` (81, recomputed independently: 81.28);
+    - Copy Mermaid;
+    - Generate Refactor Diff + Copy Patch on the `requests` preset.
+  - Found and fixed on the way:
+    - the refactor diff crashed the workbench on `requests` (definitions past the 400-line preview);
+    - the template left out the imports and constants the moved code needs;
+    - `from pkg import submodule` created false `__init__.py` edges (11-file cycle, really 8);
+    - the prerendered graph overflowed phone screens.
+  - The live patch applies to the real psf/requests repository with `git apply`, and the package still imports and runs.
+  - Not covered: the AI-draft path. Gemini was rate-limited during the check, so the labeled deterministic template was shown.
