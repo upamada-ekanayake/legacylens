@@ -236,6 +236,103 @@ def test_template_reports_definitions_past_the_preview_instead_of_crashing() -> 
     assert template["ok"] is False and "past the analyzed part" in template["reason"], template
 
 
+REQUESTS_LIKE = {
+    # Shaped like psf/requests: __init__ <-> api, annotations that only resolve under TYPE_CHECKING.
+    "pkg/__init__.py": '__version__ = "1.0"\n__title__ = "pkg"\n\nfrom .api import get, request\n',
+    "pkg/api.py": (
+        '"""API."""\n'
+        "from __future__ import annotations\n"
+        "\n"
+        "from typing import TYPE_CHECKING\n"
+        "\n"
+        "from . import __title__, __version__, sessions\n"
+        "from .models import (\n"
+        "    Response,\n"
+        ")\n"
+        "\n"
+        "if TYPE_CHECKING:\n"
+        "    from typing import Any\n"
+        "\n"
+        "    from . import _types as _t\n"
+        "\n"
+        "\n"
+        "def request(method: str, url: _t.Url, **kw: Any) -> Response:\n"
+        "    return sessions.send(method, url)\n"
+        "\n"
+        "\n"
+        "def get(url: _t.Url) -> Response:\n"
+        '    return request("get", url)\n'
+        "\n"
+        "\n"
+        "def banner() -> str:\n"
+        "    return __title__ + __version__\n"
+    ),
+    "pkg/sessions.py": "from .models import Response\n\n\ndef send(method, url):\n    return Response(method + ' ' + url)\n",
+    "pkg/models.py": "class Response:\n    def __init__(self, text):\n        self.text = text\n",
+    "pkg/_types.py": "Url = str\n",
+}
+
+
+def test_template_copies_the_imports_the_moved_code_needs(tmp_path: Path) -> None:
+    # Regression: on psf/requests the live template moved request()/get() without their imports,
+    # so the new module failed with NameError on `_t`.
+    graph = _graph(REQUESTS_LIKE)
+    assert [c.nodes for c in graph.cycles] == [["pkg/__init__.py", "pkg/api.py"]]
+    template = _run(graph)["template"]
+    assert template["ok"], template
+    assert template["newFile"] == "pkg/api_contracts.py" and sorted(template["moved"]) == ["get", "request"]
+
+    after = _apply(tmp_path, REQUESTS_LIKE, template["patch"])
+    contracts = after["pkg/api_contracts.py"]
+    for needed in ("from __future__ import annotations", "from typing import TYPE_CHECKING", "if TYPE_CHECKING:",
+                   "    from typing import Any", "    from . import _types as _t", "from .models import (", "    Response,"):
+        assert needed in contracts.splitlines(), needed
+    assert "__version__" not in contracts  # unused import back into the package is not copied (it would re-create the loop)
+    assert contracts.index("from __future__") < contracts.index("from typing import TYPE_CHECKING")
+
+    proc = subprocess.run(
+        [sys.executable, "-c", "import pkg, pkg.api as a, pkg.api_contracts as c; "
+         "assert pkg.get('u').text == 'get u'; assert a.get is c.get; assert a.banner() == 'pkg1.0'"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert _graph(after).cycles == []
+
+
+HOOKS_LIKE = {
+    # Shaped like psf/requests hooks.py <-> models.py: the moved function reads a module constant.
+    "pkg/__init__.py": "",
+    "pkg/hooks.py": (
+        "from pkg.models import KINDS, Response\n\n"
+        'HOOKS = ["response"]\n\n\n'
+        "def default_hooks():\n    return {event: [] for event in HOOKS}\n\n\n"
+        "def dispatch_hook(key, data: Response):\n    return data if key in HOOKS and key in KINDS else None\n"
+    ),
+    "pkg/models.py": (
+        "from pkg.hooks import default_hooks\n\n"
+        'KINDS = ["response"]\n\n\n'
+        "class Response:\n    def __init__(self):\n        self.hooks = default_hooks()\n"
+    ),
+}
+
+
+def test_template_moves_the_names_the_moved_code_depends_on(tmp_path: Path) -> None:
+    # Regression: on psf/requests, default_hooks() was moved without HOOKS and raised NameError.
+    template = _run(_graph(HOOKS_LIKE))["template"]
+    assert template["ok"], template
+    assert template["newFile"] == "pkg/hooks_contracts.py" and template["moved"] == ["HOOKS", "default_hooks"]
+    assert any("plus HOOKS that it depends on" in n for n in template["notes"])
+    after = _apply(tmp_path, HOOKS_LIKE, template["patch"])
+    assert "Response" not in after["pkg/hooks_contracts.py"]  # unused import of the cycle partner is not copied
+    proc = subprocess.run(
+        [sys.executable, "-c", "from pkg.models import Response; from pkg.hooks import dispatch_hook, HOOKS; "
+         "r = Response(); assert r.hooks == {'response': []}; assert dispatch_hook('response', r) is r; assert HOOKS == ['response']"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert _graph(after).cycles == []
+
+
 def test_template_falls_back_to_a_cut_whose_definitions_fit(tmp_path: Path) -> None:
     filler = "".join(f"# padding line {i}\n" for i in range(420))
     files = {

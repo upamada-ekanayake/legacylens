@@ -222,6 +222,174 @@ export function buildExtractionTemplate(graph: GraphPayload, cut: ExtractionCut,
   }
 }
 
+// ---------------------------------------------------------------- imports the moved code needs
+
+interface ImportStatement {
+  /** Verbatim source lines (multi-line statements keep every line). */
+  text: string[];
+  /** Local names it binds; "*" for a star import. */
+  names: string[];
+  future: boolean;
+  /** Python only: the `if TYPE_CHECKING:` header line this import sits under. */
+  block?: string;
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const usesName = (code: string, name: string) => new RegExp(`(?<![\\w$.])${escapeRe(name)}(?![\\w$])`).test(code);
+const splitAlias = (part: string, plainName: (p: string) => string) => {
+  const alias = /^(\S+)\s+as\s+(\S+)$/.exec(part);
+  return alias ? alias[2] : plainName(part);
+};
+
+function pythonBoundNames(statement: string): string[] {
+  const s = statement.replace(/#.*$/gm, "").replace(/[()\\]/g, " ").replace(/\s+/g, " ").trim();
+  const from = /^from\s+\S+\s+import\s+(.+)$/.exec(s);
+  if (from) {
+    if (from[1].trim() === "*") return ["*"];
+    return from[1].split(",").map((p) => p.trim()).filter(Boolean).map((p) => splitAlias(p, (x) => x));
+  }
+  const plain = /^import\s+(.+)$/.exec(s);
+  if (plain) return plain[1].split(",").map((p) => p.trim()).filter(Boolean).map((p) => splitAlias(p, (x) => x.split(".")[0]));
+  return [];
+}
+
+function jsBoundNames(statement: string): string[] {
+  const s = statement.replace(/\s+/g, " ").trim();
+  const clause = /^import\s+(?:type\s+)?(.*?)\s+from\s+["']/.exec(s)?.[1];
+  if (!clause) return []; // side-effect import: binds nothing
+  const names: string[] = [];
+  const ns = /\*\s*as\s+([\w$]+)/.exec(clause);
+  if (ns) names.push(ns[1]);
+  const braces = /\{([^}]*)\}/.exec(clause);
+  if (braces) {
+    for (const raw of braces[1].split(",")) {
+      const part = raw.trim().replace(/^type\s+/, "");
+      if (part) names.push(splitAlias(part, (x) => x));
+    }
+  }
+  const def = /^([\w$]+)\s*(?:,|$)/.exec(clause.trim());
+  if (def) names.push(def[1]);
+  return names;
+}
+
+/** Top-level import statements of a Python file, plus `if TYPE_CHECKING:` blocks (as their inner imports). */
+function pythonImports(lines: string[]): { statements: ImportStatement[] } {
+  const statements: ImportStatement[] = [];
+  const read = (i: number): [string[], number] => {
+    const text = [lines[i]];
+    let depth = (lines[i].match(/\(/g) ?? []).length - (lines[i].match(/\)/g) ?? []).length;
+    while ((depth > 0 || text[text.length - 1].trimEnd().endsWith("\\")) && i + 1 < lines.length) {
+      i++;
+      text.push(lines[i]);
+      depth += (lines[i].match(/\(/g) ?? []).length - (lines[i].match(/\)/g) ?? []).length;
+    }
+    return [text, i];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^(import|from)\s/.test(line)) {
+      const [text, end] = read(i);
+      statements.push({ text, names: pythonBoundNames(text.join("\n")), future: /^from\s+__future__\s/.test(line) });
+      i = end;
+    } else if (/^if\s+(typing\.)?TYPE_CHECKING\s*:/.test(line)) {
+      for (let j = i + 1; j < lines.length && (lines[j].trim() === "" || /^\s/.test(lines[j])); j++) {
+        if (/^\s+(import|from)\s/.test(lines[j])) {
+          const [text, end] = read(j);
+          statements.push({ text, names: pythonBoundNames(text.join("\n").trim()), future: false, block: line });
+          j = end;
+        }
+        i = j;
+      }
+    }
+  }
+  return { statements };
+}
+
+function jsImports(lines: string[]): { statements: ImportStatement[] } {
+  const statements: ImportStatement[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^import[\s{*]/.test(lines[i])) continue;
+    const text = [lines[i]];
+    while (!/(from\s*["'][^"']+["']|^import\s*["'][^"']+["'])\s*;?\s*$/.test(text.join(" ")) && i + 1 < lines.length && text.length < 50) {
+      text.push(lines[++i]);
+    }
+    statements.push({ text, names: jsBoundNames(text.join("\n")), future: false });
+  }
+  return { statements };
+}
+
+/**
+ * `statement` narrowed to the names in `used`, keeping the module, aliases and indentation from the
+ * parsed line. Returned verbatim when every name is used (or the shape is not understood).
+ */
+function narrowImport(statement: ImportStatement, used: Set<string>, python: boolean): string[] {
+  if (statement.names.every((n) => used.has(n))) return statement.text;
+  const indent = statement.text[0].match(/^\s*/)![0];
+  const flat = statement.text.join(" ").replace(/#.*$/gm, "").replace(/[()\\]/g, " ").replace(/\s+/g, " ").trim();
+  const keepParts = (parts: string[], plain: (p: string) => string) =>
+    parts.map((p) => p.trim()).filter((p) => p && used.has(splitAlias(p.replace(/^type\s+/, ""), plain)));
+  if (python) {
+    const from = /^from\s+(\S+)\s+import\s+(.+)$/.exec(flat);
+    if (from) return [`${indent}from ${from[1]} import ${keepParts(from[2].split(","), (x) => x).join(", ")}`];
+    const plain = /^import\s+(.+)$/.exec(flat);
+    if (plain) return [`${indent}import ${keepParts(plain[1].split(","), (x) => x.split(".")[0]).join(", ")}`];
+    return statement.text;
+  }
+  const m = /^import\s+(type\s+)?(.*?)\s+from\s+(["'])([^"']+)\3\s*;?$/.exec(flat);
+  if (!m) return statement.text;
+  const [, typeKw = "", clause, quote, spec] = m;
+  const pieces: string[] = [];
+  const def = /^([\w$]+)\s*(?:,|$)/.exec(clause.trim())?.[1];
+  if (def && used.has(def)) pieces.push(def);
+  const ns = /\*\s*as\s+([\w$]+)/.exec(clause)?.[1];
+  if (ns && used.has(ns)) pieces.push(`* as ${ns}`);
+  const braces = /\{([^}]*)\}/.exec(clause)?.[1];
+  if (braces) {
+    const kept = keepParts(braces.split(","), (x) => x);
+    if (kept.length) pieces.push(`{ ${kept.join(", ")} }`);
+  }
+  return [`${indent}import ${typeKw}${pieces.join(", ")} from ${quote}${spec}${quote};`];
+}
+
+/**
+ * The import lines of `lines` that `movedCode` uses, verbatim and in source order (`from __future__`
+ * first). TYPE_CHECKING blocks keep their header and only the used imports inside them.
+ */
+function importsFor(lines: string[], python: boolean, movedCode: string): { kept: string[]; star: number } {
+  const { statements } = python ? pythonImports(lines) : jsImports(lines);
+  const usedSet = (s: ImportStatement, code: string) => new Set(s.names.filter((n) => usesName(code, n)));
+  let star = 0;
+  const keep = new Set<number>();
+  const blocks = new Map<string, number[]>();
+  statements.forEach((s, i) => {
+    if (s.names.includes("*")) star++;
+    else if (s.future) keep.add(i);
+    else if (s.block !== undefined) {
+      if (s.names.some((n) => usesName(movedCode, n))) blocks.set(s.block, [...(blocks.get(s.block) ?? []), i]);
+    }
+  });
+  const context = movedCode + "\n" + [...blocks.keys()].join("\n"); // a kept block needs TYPE_CHECKING itself
+  statements.forEach((s, i) => {
+    if (!s.future && s.block === undefined && !s.names.includes("*") && s.names.some((n) => usesName(context, n))) keep.add(i);
+  });
+  const kept: string[] = [];
+  statements.forEach((s, i) => keep.has(i) && s.future && kept.push(...s.text));
+  const emittedBlocks = new Set<string>();
+  statements.forEach((s, i) => {
+    const block = s.block;
+    if (block !== undefined) {
+      if (blocks.get(block)?.includes(i)) {
+        if (!emittedBlocks.has(block)) {
+          kept.push(block);
+          emittedBlocks.add(block);
+        }
+        kept.push(...narrowImport(s, usedSet(s, movedCode), python));
+      }
+    } else if (keep.has(i) && !s.future) kept.push(...narrowImport(s, usedSet(s, context), python));
+  });
+  return { kept, star };
+}
+
 function buildTemplate(graph: GraphPayload, cut: ExtractionCut, cyclePath: string[]): TemplateResult {
   const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
   const source = nodes.get(cut.edge.source);
@@ -233,12 +401,25 @@ function buildTemplate(graph: GraphPayload, cut: ExtractionCut, cyclePath: strin
   const symbols = target.symbols ?? [];
   const kinds = new Map(symbols.map((s) => [s.name, s.kind]));
 
+  const truncated = Boolean(target.source_preview_truncated);
+  const rangeOf = (name: string) => {
+    const sym = symbols.find((s) => s.name === name);
+    return sym ? definitionRange(sym, symbols, lines, python, truncated) : null;
+  };
   const ranges: { name: string; range: [number, number] }[] = [];
   for (const name of cut.names) {
-    const sym = symbols.find((s) => s.name === name);
-    const range = sym && definitionRange(sym, symbols, lines, python, Boolean(target.source_preview_truncated));
+    const range = rangeOf(name);
     if (!range) return { ok: false, reason: `The definition of ${name} extends past the analyzed part of ${target.id}.` };
     ranges.push({ name, range });
+  }
+  // Move what the moved code depends on in the same file too (e.g. a constant a function reads),
+  // transitively, so the new module runs on its own. Names that cannot be copied are reported below.
+  for (let round = 0; round < 25; round++) {
+    const code = ranges.map(({ range }) => lines.slice(range[0] - 1, range[1]).join("\n")).join("\n");
+    const moving = new Set(ranges.map((r) => r.name));
+    const extra = symbols.filter((s) => !moving.has(s.name) && s.kind !== "route" && usesName(code, s.name) && rangeOf(s.name));
+    if (!extra.length) break;
+    extra.forEach((s) => ranges.push({ name: s.name, range: rangeOf(s.name)! }));
   }
   ranges.sort((a, b) => a.range[0] - b.range[0]);
   for (let i = 1; i < ranges.length; i++) {
@@ -250,11 +431,17 @@ function buildTemplate(graph: GraphPayload, cut: ExtractionCut, cyclePath: strin
   const header = python
     ? [`"""Definitions moved out of ${target.id} to break a circular import (LegacyLens template)."""`, ""]
     : [`// Definitions moved out of ${target.id} to break a circular import (LegacyLens template).`, ""];
-  const body: string[] = [...header];
+  const definitions: string[] = [];
   ranges.forEach(({ range }, i) => {
-    if (i > 0) body.push(...(python ? ["", ""] : [""]));
-    body.push(...lines.slice(range[0] - 1, range[1]));
+    if (i > 0) definitions.push(...(python ? ["", ""] : [""]));
+    definitions.push(...lines.slice(range[0] - 1, range[1]));
   });
+  const movedCode = definitions.join("\n");
+  const { kept: imports, star } = importsFor(lines, python, movedCode);
+  const body: string[] = [...header, ...(imports.length ? [...imports, ...(python ? ["", ""] : [""])] : []), ...definitions];
+  const movedNames = new Set(ranges.map((r) => r.name));
+  // names defined in the target that the moved code still uses but that stay behind
+  const leftBehind = symbols.filter((s) => !movedNames.has(s.name) && s.kind !== "route" && usesName(movedCode, s.name)).map((s) => s.name);
 
   const targetReps: Replacement[] = ranges.map(({ range }, i) => ({
     start: range[0],
@@ -263,9 +450,19 @@ function buildTemplate(graph: GraphPayload, cut: ExtractionCut, cyclePath: strin
   }));
 
   const notes = [
-    `Moves ${ranges.map((r) => r.name).join(", ")} (used by ${source.id}) from ${target.id} into ${newFile}; ${target.id} re-exports them so other importers keep working.`,
-    "Definitions are copied verbatim from the parsed source. Add any imports they need in the new file.",
+    `Moves ${cut.names.join(", ")} (used by ${source.id})` +
+      (ranges.length > cut.names.length
+        ? `, plus ${ranges.filter((r) => !cut.names.includes(r.name)).map((r) => r.name).join(", ")} that ${cut.names.length === 1 ? "it depends" : "they depend"} on,`
+        : "") +
+      ` from ${target.id} into ${newFile}; ${target.id} re-exports them so other importers keep working.`,
+    imports.length
+      ? `Definitions and the ${imports.length} import line${imports.length === 1 ? "" : "s"} they use are copied verbatim from ${target.id}.`
+      : "Definitions are copied verbatim from the parsed source; they use none of its imports.",
   ];
+  if (leftBehind.length) {
+    notes.push(`The moved code also uses ${leftBehind.slice(0, 6).join(", ")}, which stay${leftBehind.length === 1 ? "s" : ""} in ${target.id}: move ${leftBehind.length === 1 ? "it" : "them"} too or import ${leftBehind.length === 1 ? "it" : "them"} in ${newFile}.`);
+  }
+  if (star) notes.push(`${target.id} has ${star} star import${star === 1 ? "" : "s"}; check whether the moved code needs ${star === 1 ? "it" : "them"}.`);
   const out = [
     `# LegacyLens refactor template for the cycle ${cyclePath.join(" -> ")}.`,
     "# Deterministic, generated from parsed source; review before applying (git apply --check).",

@@ -387,7 +387,15 @@ function CycleTab({
           </p>
         )}
       </section>
-      {patchFor === index && <RefactorDiffPanel key={index} graph={graph} path={path} cuts={plan.singleCuts.length ? plan.singleCuts : plan.cutSet} />}
+      {patchFor === index && (
+        <RefactorDiffPanel
+          key={index}
+          graph={graph}
+          path={path}
+          cuts={plan.singleCuts.length ? plan.singleCuts : plan.cutSet}
+          cutsNeeded={plan.singleCuts.length ? 1 : plan.cutSet.length}
+        />
+      )}
       <div className="flex flex-wrap justify-end gap-2">
         <button
           type="button"
@@ -425,7 +433,8 @@ type AiOutcome = { patch: string } | { reason: string } | null;
  * Asks /api/ask for a unified diff and shows it only if it touches parsed files; otherwise (AI offline,
  * rate-limited, or an invalid reply) shows the deterministic template built from parsed source.
  */
-function RefactorDiffPanel({ graph, path, cuts }: { graph: GraphPayload; path: string[]; cuts: CodeEdge[] }) {
+/** `cutsNeeded`: 1 when any single import breaks the loop, otherwise the size of the cut set (all are needed). */
+function RefactorDiffPanel({ graph, path, cuts, cutsNeeded }: { graph: GraphPayload; path: string[]; cuts: CodeEdge[]; cutsNeeded: number }) {
   const plan = useMemo(() => planExtraction(graph, cuts, path), [graph, cuts, path]);
   const cut = plan?.cut ?? null;
   const newFile = useMemo(() => {
@@ -481,10 +490,14 @@ function RefactorDiffPanel({ graph, path, cuts }: { graph: GraphPayload; path: s
     );
   }
   const patch = source === "ai" ? aiPatch! : (template as Extract<TemplateResult, { ok: true }>).patch;
-  const notes =
-    source === "ai"
+  const notes = [
+    ...(cutsNeeded > 1
+      ? [`This patch removes 1 of the ${cutsNeeded} imports the plan cuts together, so the loop remains until the others are decoupled too.`]
+      : []),
+    ...(source === "ai"
       ? ["AI draft: its file paths and every removed or context line were checked against the parsed source. Added lines are AI-written; review them and run git apply --check."]
-      : (template as Extract<TemplateResult, { ok: true }>).notes;
+      : (template as Extract<TemplateResult, { ok: true }>).notes),
+  ];
   const reason = source === "template" && "reason" in ai ? ai.reason : null;
 
   const copy = async () => {

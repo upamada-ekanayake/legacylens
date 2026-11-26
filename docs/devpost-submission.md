@@ -35,7 +35,7 @@ Paste a public GitHub URL (or use the bundled Python + TypeScript sample, which 
   - The Cycle Breaker shows the loop path and the imports whose removal breaks it, each verified by re-running cycle detection.
   - "Generate Refactor Diff" produces a unified `git diff` that moves the shared definitions into a new `*_contracts` module, plus a Copy Patch button.
   - AI drafts are shown only if every file they touch is in the parsed graph. Otherwise a deterministic template copies the definitions verbatim from source.
-  - Tests apply that template with `git apply`, re-parse the result to confirm the cycle is gone, and run the Python output.
+  - The template also carries the imports and same-file constants the moved code needs. Tests apply it with `git apply`, re-parse the result to confirm the cycle is gone, and run the Python output. On the real psf/requests repository the generated patch applies cleanly and the package still imports and runs.
 - **GitHub-native Mermaid export.** Copy Mermaid pastes a folder-grouped `flowchart LR` into a PR description, with the blast radius highlighted and cycles drawn as `-.->|cycle|`.
 - **Archaeologist AI (chat + voice).**
   - Architecture and Dependency agents read a fact sheet built from the parsed graph, then a Narrative agent writes the answer.
