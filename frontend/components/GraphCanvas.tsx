@@ -233,6 +233,9 @@ export default function GraphCanvas({
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 800, h: 600 });
+  // False until the container is measured. Before that (the prerendered HTML and the first client
+  // render) the SVG gets a viewBox, so the 800x600 fit scales to any screen width without JavaScript.
+  const [measured, setMeasured] = useState(false);
   const [manual, setManual] = useState<{ key: string; view: View } | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const drag = useRef<{ x: number; y: number; origin: View; moved: boolean; pointerId: number } | null>(null);
@@ -291,7 +294,10 @@ export default function GraphCanvas({
     if (!el) return;
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
-      if (width > 0 && height > 0) setSize({ w: width, h: height });
+      if (width > 0 && height > 0) {
+        setSize({ w: width, h: height });
+        setMeasured(true);
+      }
     });
     observer.observe(el);
     const onWheel = (e: WheelEvent) => {
@@ -593,6 +599,8 @@ export default function GraphCanvas({
       >
         <svg
           className="h-full w-full touch-none select-none"
+          viewBox={measured ? undefined : `0 0 ${size.w} ${size.h}`}
+          preserveAspectRatio="xMidYMid meet"
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={endDrag}
