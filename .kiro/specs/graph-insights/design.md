@@ -16,8 +16,15 @@ All graph-insight features are pure functions over the parsed `GraphPayload` (co
 ## Key decisions
 
 - **Health weights (50/35/15):** cycles weigh most because they block independent refactoring. Blast spread is next. Bridges weigh least because cross-language calls are often intentional. The weights are a heuristic, shown in the UI and fixed in `HEALTH_WEIGHTS`.
+- **Health score formula (heuristic):** `score = clamp(0, 100, round(100 − 50·cycleRatio − 35·avgBlastRatio − 15·bridgeRatio))`, where
+  - `cycleRatio` = files inside any `CycleInfo` / all files;
+  - `avgBlastRatio` = the mean over all files of (files a change reaches, direct + transitive) / (files − 1), and 0 for a one-file graph;
+  - `bridgeRatio` = cross-language `calls` edges (`bridgeEdges`: Python ⇄ TS/JS) / all edges, and 0 with no edges.
+  The badge tooltip shows each ratio, its share and the points it subtracts. The sample: 100 − 0 − 15.75 − 3.75 = 80.5 → 81.
 - **Rounding:** `Math.round` (half up). The Python cross-check uses `floor(x + 0.5)`, because Python's `round` would give 80 for the sample's exact 80.5.
+- **Risk score display:** every place that shows the blast-radius score (inspector, sidebar, header pill, Markdown report) labels it heuristic and shows this file's counts through one helper, `riskBreakdown()` in `graphAlgo.ts`: `20 × D direct + 10 × T transitive = N, capped at 100`.
 - **Definition bounds for the template:**
+- **Template inputs:** source previews stop at 400 lines (`PREVIEW_MAX_LINES`). A definition that starts past the preview, or may continue past a truncated preview, gets no template and a stated reason. `planExtraction` tries each verified cut in order and uses the first whose definitions are fully inside the preview. `buildExtractionTemplate` never throws (a render error once replaced the whole page on `psf/requests`).
   - A definition ends before the next parsed top-level symbol.
   - Python: it also ends at the first unindented statement, and leading decorators are included.
   - JS/TS: it ends when bracket depth returns to zero, or at a line ending in `;`.
@@ -25,7 +32,7 @@ All graph-insight features are pure functions over the parsed `GraphPayload` (co
   - If a definition runs past the analyzed preview, no template is made.
 - **Re-exports:** the original file re-imports the moved names, so other importers keep working. Python uses a relative `from .x_contracts import …` inside packages. TS uses `export { … } from` and `export type { … } from` for interfaces and types.
 - **Importer rewrite:** only a module specifier that is relative (`./`, `../`) or an `@/` / `~/` alias is rewritten. Package imports are never touched.
-- **AI patch validation:** the first ```` ```diff ```` / ```` ```patch ```` block must contain a hunk, and every `---`/`+++` path must be in the graph or be the proposed contracts file.
+- **AI patch validation:** the first ```` ```diff ```` / ```` ```patch ```` block must contain a hunk. Every `---`/`+++` path must be in the graph or be the proposed contracts file. Every removed (`-`) and context (` `) line of an existing file must appear verbatim in that file's `source_preview`, so a draft can never quote code that is not in the repo. A new file may only add lines. Added lines are AI-written and the panel says so.
 - **Mermaid ids:** `n0…` in code-point order of file ids, so the same graph always gives the same text.
 
 ## Verification

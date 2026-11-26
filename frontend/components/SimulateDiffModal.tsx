@@ -483,7 +483,7 @@ function RefactorDiffPanel({ graph, path, cuts }: { graph: GraphPayload; path: s
   const patch = source === "ai" ? aiPatch! : (template as Extract<TemplateResult, { ok: true }>).patch;
   const notes =
     source === "ai"
-      ? ["AI draft: the AI sees parsed symbols and imports, not full source, so check context lines with git apply --check."]
+      ? ["AI draft: its file paths and every removed or context line were checked against the parsed source. Added lines are AI-written; review them and run git apply --check."]
       : (template as Extract<TemplateResult, { ok: true }>).notes;
   const reason = source === "template" && "reason" in ai ? ai.reason : null;
 

@@ -70,6 +70,6 @@ def test_agent_fact_sheet_includes_computed_refactor_order(monkeypatch: pytest.M
         return "Start with `backend/auth.py`."
 
     monkeypatch.setattr(agent_engine, "_call_llm", fake_llm)
-    client.post("/api/ask", json={"question": "Safe refactoring order?", "graph": get_sample_graph().model_dump()})
-    assert "safe refactoring order): 1. backend/auth.py; 2. backend/billing.py; 3. backend/routes.py" in prompts[0]
+    client.post("/api/ask", json={"question": "Dependency-first refactoring order?", "graph": get_sample_graph().model_dump()})
+    assert "(each file depends only on earlier ones): 1. backend/auth.py; 2. backend/billing.py; 3. backend/routes.py" in prompts[0]
     assert "def verify_jwt" not in prompts[0]  # source text is never sent to the LLM

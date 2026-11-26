@@ -56,7 +56,7 @@ def test_429_returns_grounded_deterministic_fallback(openai_key: None, monkeypat
     assert "- Direct: `backend/routes.py` uses `AuthError`, `require_session`" in answer
     assert "- Transitive: `frontend/CheckoutView.tsx`, `frontend/apiClient.ts`" in answer
     assert "**Circular dependencies:** none detected" in answer
-    assert "**Safe refactoring order** (dependencies first): `backend/auth.py` → `backend/billing.py` → `backend/routes.py`" in answer
+    assert "**Dependency-first refactoring order**: `backend/auth.py` → `backend/billing.py` → `backend/routes.py`" in answer
     sample_ids = {n.id for n in get_sample_graph().nodes}
     assert body["referenced_nodes"][:2] == ["backend/auth.py", "backend/routes.py"]
     assert set(body["referenced_nodes"]) <= sample_ids  # clickable citations, all real files

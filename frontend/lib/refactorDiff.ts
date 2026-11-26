@@ -301,5 +301,49 @@ export function validateAiPatch(answer: string, graph: GraphPayload, newFile: st
   if (!touched.size) return { ok: false, reason: "The AI diff has no file headers." };
   const unknown = [...touched].filter((p) => !known.has(p) && p !== newFile);
   if (unknown.length) return { ok: false, reason: `The AI diff touched files that are not in the parsed graph (${unknown.slice(0, 3).join(", ")}).` };
+  const mismatch = unverifiedLine(block, graph);
+  if (mismatch) return { ok: false, reason: mismatch };
   return { ok: true, patch: block.endsWith("\n") ? block : `${block}\n` };
+}
+
+/**
+ * Every removed ("-") and context (" ") line of an existing file must appear verbatim in that file's
+ * parsed source preview, so an AI draft can never show code that is not in the repo.
+ * Returns the reason for the first line that fails, or null when all lines check out.
+ */
+function unverifiedLine(block: string, graph: GraphPayload): string | null {
+  const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
+  const sourceLines = new Map<string, Set<string>>();
+  let current: string | null = null; // file id of the section being read, null for a new file
+  let inHunk = false;
+  for (const line of block.split("\n")) {
+    const header = /^\+\+\+ (?:b\/)?(\S+)/.exec(line);
+    if (header) {
+      current = nodes.has(header[1]) ? header[1] : null;
+      inHunk = false;
+      continue;
+    }
+    if (line.startsWith("--- ") || line.startsWith("diff --git") || /^(new|deleted) file mode|^index /.test(line)) {
+      inHunk = false;
+      continue;
+    }
+    if (line.startsWith("@@")) {
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk || !(line.startsWith("-") || line.startsWith(" "))) continue;
+    const content = line.slice(1).replace(/\r$/, "");
+    if (!content.trim()) continue; // blank lines carry no claim about the code
+    if (current === null) return "The AI diff removes or keeps lines in a file that does not exist yet.";
+    if (!sourceLines.has(current)) {
+      const preview = nodes.get(current)?.source_preview;
+      if (!preview) return `No source preview is available for ${current}, so the AI diff's lines cannot be checked.`;
+      sourceLines.set(current, new Set(preview.replace(/\r\n?/g, "\n").split("\n")));
+    }
+    if (!sourceLines.get(current)!.has(content)) {
+      const truncated = nodes.get(current)?.source_preview_truncated;
+      return `The AI diff quotes a line that is not in the parsed source of ${current}${truncated ? " (or lies past the analyzed preview)" : ""}: "${content.trim().slice(0, 60)}".`;
+    }
+  }
+  return null;
 }

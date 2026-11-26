@@ -126,7 +126,7 @@ def build_fallback_answer(
         steps = dependency_order(graph.nodes, graph.edges)
         rendered = [f"`{s[0]}`" if len(s) == 1 else f"together: {_code_list(s, 6)}" for s in steps[:MAX_FALLBACK_LIST]]
         more = f" …and {len(steps) - MAX_FALLBACK_LIST} more steps." if len(steps) > MAX_FALLBACK_LIST else ""
-        sections.append(("order", "**Safe refactoring order** (dependencies first): " + " → ".join(rendered) + "." + more))
+        sections.append(("order", "**Dependency-first refactoring order**: " + " → ".join(rendered) + "." + more))
 
     priority = {"impact": 0, "cycles": 1, "order": 2}
     if re.search(r"cycl|circular|loop", q):
@@ -294,7 +294,7 @@ def build_context(
         steps = dependency_order(graph.nodes, graph.edges)
         rendered = [s[0] if len(s) == 1 else f"[cycle, change together: {', '.join(s)}]" for s in steps]
         lines.append(
-            "Computed dependency-first order (each file depends only on earlier ones; safe refactoring order): "
+            "Computed dependency-first order (each file depends only on earlier ones): "
             + "; ".join(f"{i}. {r}" for i, r in enumerate(rendered, 1))
         )
     if selected_node_id:

@@ -158,15 +158,25 @@ def test_python_template_result_still_imports_and_runs(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
 
 
-def test_ai_patches_must_touch_only_parsed_files() -> None:
+def test_ai_patches_must_match_parsed_files_and_lines() -> None:
     graph = _graph(PY_REPO)
-    good = "Here:\n```diff\n--- a/pkg/models.py\n+++ b/pkg/models.py\n@@ -1 +1 @@\n-x\n+y\n```\nDone."
-    invented = "```diff\n--- a/pkg/invented.py\n+++ b/pkg/invented.py\n@@ -1 +1 @@\n-x\n+y\n```"
+    real = "from pkg.service import run"  # line 2 of pkg/models.py
+    good = (
+        "Here:\n```diff\n--- a/pkg/models.py\n+++ b/pkg/models.py\n@@ -1,3 +1,3 @@\n"
+        ' """Domain models."""\n-' + real + "\n+from pkg.models_contracts import run\n \n```\nDone."
+    )
+    invented_file = "```diff\n--- a/pkg/invented.py\n+++ b/pkg/invented.py\n@@ -1 +1 @@\n-x\n+y\n```"
+    invented_line = "```diff\n--- a/pkg/models.py\n+++ b/pkg/models.py\n@@ -1 +1 @@\n-from pkg.ghost import Phantom\n+y\n```"
+    invented_context = "```diff\n--- a/pkg/models.py\n+++ b/pkg/models.py\n@@ -1,2 +1,2 @@\n def imaginary():\n-" + real + "\n+z\n```"
+    new_file = "```diff\n--- /dev/null\n+++ b/pkg/models_contracts.py\n@@ -0,0 +1 @@\n+def run():\n```"
     prose = "Move `run` into a new module."
-    checks = _run(graph, ai_answers=[good, invented, prose])["aiChecks"]
-    assert checks[0]["ok"] is True
+    checks = _run(graph, ai_answers=[good, invented_file, invented_line, invented_context, new_file, prose])["aiChecks"]
+    assert checks[0]["ok"] is True, checks[0]
     assert checks[1]["ok"] is False and "pkg/invented.py" in checks[1]["reason"]
-    assert checks[2]["ok"] is False
+    assert checks[2]["ok"] is False and "not in the parsed source of pkg/models.py" in checks[2]["reason"]
+    assert checks[3]["ok"] is False and "def imaginary()" in checks[3]["reason"]
+    assert checks[4]["ok"] is False and "pkg/models_contracts.py" in checks[4]["reason"]  # not the proposed new file
+    assert checks[5]["ok"] is False
 
 
 def test_mermaid_export_reflects_the_parsed_graph() -> None:

@@ -23,6 +23,7 @@ Source of truth: `backend/app/models.py`; mirrored in `frontend/lib/types.ts`. N
 - `SymbolInfo`: `name`, `kind` (`function` | `class` | `constant` | `variable` | `interface` | `type` | `enum` | `route`), `line` (real 1-based source line), `exported`
 - `CodeNode`: `id`, `label`, `kind` (`file` | `module` | `symbol`), `path`, `summary` (module docstring / leading comment), `risk_level` (from fan-in), `language`, `lines`, `symbols[]`, `external_imports[]` (imports that did not resolve to an analyzed file), `source_preview` (verbatim leading lines: ≤ 400 lines / 24 KB per file, lines > 400 chars cut, 600 KB per graph; `null` once the graph budget is spent), `source_preview_truncated`, `parse_error` (why a file yielded no facts, e.g. `SyntaxError at line 3: …` for Python 2 code; also surfaced as a graph warning). The frontend strips `source_preview` before posting nodes back to `/api/impact` and `/api/ask`.
 - Posted graphs (`ImpactRequest.nodes/edges`, `AskRequest.graph` as `PostedGraph`) are capped at 500 nodes / 10,000 edges, so oversized payloads get a 422.
+- `ImpactRequest.target_id` is 1–1000 characters; an id that is not in the posted nodes returns 404.
 - `CodeEdge`: `source`, `target`, `relation` (`imports` | `calls` | `extends`), `symbols[]` (names defined in `target` that `source` references)
 - `CycleInfo`: `nodes[]` (members of the strongly connected component, sorted; not an import path), `description` (`Circular dependency between N files: a, b, c`). The UI lists members as a set; the Cycle Breaker computes the real shortest loop path.
 - `GraphPayload`: `source_type`, `repo_name`, `truncated`, `truncation_notice`, `nodes`, `edges`, `cycles`, `ingestion` (`sample` | `git-trees` | `contents`), `ref`, `cached`, `warnings[]`
@@ -33,7 +34,7 @@ Source of truth: `backend/app/models.py`; mirrored in `frontend/lib/types.ts`. N
 - Python: `ast` — top-level `def`/`class`/assignments (constants = `UPPER_CASE`), `__all__` / leading `_` decide `exported`; FastAPI/Flask route decorators incl. `APIRouter(prefix=)` / `Blueprint(url_prefix=)`; `from x import a` and `alias.attr` uses resolve symbol references.
 - JS/TS: regex over comment-stripped source (strings and line numbers preserved) — exported/top-level declarations, export lists, default exports, CommonJS exports; named/default/namespace imports, re-exports, `require`; Express routes; `fetch`/`axios` literal paths.
 - An edge is only emitted between files in the analyzed set; a symbol reference only when the name is defined in the target; unresolved imports are listed as external, never guessed.
-- Safe refactoring order (`graph_engine.dependency_order`): Kahn's algorithm on the cycle-condensed graph, dependencies first, ties by path; each cycle is one "change together" step. Supplied to the agents as a computed fact so they never invent an order.
+- Dependency-first refactoring order (`graph_engine.dependency_order`): Kahn's algorithm on the cycle-condensed graph, dependencies first, ties by path; each cycle is one "change together" step. Supplied to the agents as a computed fact so they never invent an order.
 - HTTP `calls` edges require a matching method (or an unreadable client method) and at least one literal path segment in common; `{id}`, `<int:id>`, `:id`, `${…}` act as wildcards.
 
 ## 4. Error Handling, Caching & Demo Resilience
@@ -83,10 +84,12 @@ Checked with Hypothesis in `backend/tests/test_properties.py` on random graphs a
 |---|---|---|
 | 1 | For every file, direct dependents are exactly the importers of that file, and transitive dependents are exactly the other files that reach it; neither includes the target or a file outside the graph; the risk score follows the documented formula; symbol usage lists only names the dependent's edge carries | US-2 blast radius |
 | 2 | `find_cycles` returns exactly the strongly connected components with more than one file (plus self-loops), each file in at most one cycle | US-2 cycle handling |
-| 3 | `dependency_order` lists every file once, keeps each cycle in one step, and places every dependency in an earlier or the same step | §3 safe refactoring order |
+| 3 | `dependency_order` lists every file once, keeps each cycle in one step, and places every dependency in an earlier or the same step | §3 dependency-first refactoring order |
 | 4 | `build_graph` emits only files it was given, no self-edges, and edge symbols that are defined in the target file | US-2 + steering "never fabricate" |
 | 5 | Route matching is reflexive when a path has a literal segment, never matches different segment counts, and treats `{id}`/`<int:id>`/`:id`/`${…}` as wildcards | US-2 HTTP `calls` edges |
 | 6 | Comment stripping keeps every newline (real line numbers) and every string literal | US-2 real line numbers |
 | 7 | The in-browser blast radius (`graphAlgo.ts`) equals the engine's on random graphs | §4 instant first paint |
+| 8 | `topHotspot` returns the file with the largest reach (ties: risk score, direct dependents, code-point path), or null when nothing has a dependent | graph-insights GI-1 |
+| 9 | `cycleBreakPlan`: the single cuts are exactly the internal imports whose removal leaves no cycle; otherwise the cut set has at most 12 imports, `remainingCyclicFiles` equals a brute-force count, and the greedy only stops early when the loop is fully broken (so "Verified" vs "Partial plan" is honest) | graph-insights GI-4 |
 
-Mutation check: breaking the BFS "known file" guard fails property 1, and attaching undefined imported names to edges fails property 4.
+Mutation check: breaking the BFS "known file" guard fails property 1; attaching undefined imported names to edges fails property 4; reversing the hotspot tie-break fails property 8; accepting a cut that leaves a two-file loop fails property 9 (dense 2–5 file graphs are generated so this case appears). Properties 7–9 run the real TypeScript through Node.

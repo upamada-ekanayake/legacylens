@@ -60,8 +60,8 @@ const DIAGNOSTICS: Diagnostic[] = [
     question: () => "How do I break the circular dependencies in this codebase? For each cycle, name the import to cut or move.",
   },
   {
-    label: "Safe refactoring order",
-    question: () => "What is a safe refactoring order for this codebase, starting from files with no in-repo dependencies?",
+    label: "Dependency-first order",
+    question: () => "What is a dependency-first refactoring order for this codebase, starting from files with no in-repo dependencies?",
   },
 ];
 

@@ -41,7 +41,7 @@ Grep and IDE "find usages" answer these one symbol at a time. LegacyLens answers
 - **Points at the riskiest file first.** A "Top hotspot" chip in the trace bar names the file whose change reaches the most other files in the parsed graph; one click traces it.
 - **Bridges analysis and AI in one click.** "Ask AI about this file" (Blast Telemetry) and "Ask AI how to break cycle" (Cycle Breaker) switch to the Archaeologist tab and submit a fixed, graph-grounded question that names only parsed files, imports and symbols.
 - **Shows the source.** Clicking a symbol, a "uses" chip or an AI citation opens a line-numbered source preview with the line highlighted.
-- **Answers questions with three agents.** Architecture and Dependency agents read a fact sheet built from the parsed graph in parallel, then a Narrative agent writes the answer. Cited files are checked against the graph, so an invented path never appears as a link. A safe refactoring order is computed from the graph and handed to the agents as a fact.
+- **Answers questions with three agents.** Architecture and Dependency agents read a fact sheet built from the parsed graph in parallel, then a Narrative agent writes the answer. Cited files are checked against the graph, so an invented path never appears as a link. A dependency-first refactoring order is computed from the graph and handed to the agents as a fact.
 - **Keeps answering when the AI provider doesn't.** On a 429, quota, timeout or 5xx, `/api/ask` returns a deterministic answer built from the graph (blast radius with symbol usage, cycles, refactoring order), labeled "graph-only fallback". It's never cached, so the next question retries the LLM.
 - **Interactive at first paint, even on a sleeping free-tier backend.**
   - The sample graph is bundled into the prerendered page. `backend/tests/test_frontend_snapshot.py` checks that this snapshot is exactly the parser's current output.
@@ -52,7 +52,7 @@ Grep and IDE "find usages" answer these one symbol at a time. LegacyLens answers
   - The Cycle Breaker shows the loop path (A → B → … → A) and the imports whose removal breaks it, each verified by re-running cycle detection. It can also focus the cycle on the graph.
 - **Shows the polyglot seams.**
   - "Cross-language bridges" highlights TS/JS → Python HTTP edges.
-  - "Safe Refactoring Waves" groups files into dependency-first waves of parallel PRs, with each cycle as one step.
+  - "Refactoring Waves (dependency-first)" groups files into dependency-first waves of parallel PRs, with each cycle as one step.
   - "Midnight Lab" switches to a dark theme with high contrast.
 - **Finds and explains fast.**
   - Press `/` or `Ctrl+K` to search every file and parsed symbol, then jump straight to its blast radius and source line.
@@ -122,7 +122,7 @@ The sample loads automatically. If you change the parser or the sample source, r
 Run the checks:
 
 ```bash
-cd backend && python -m pytest -v                       # 91 tests incl. 7 Hypothesis properties (live LLM test skips without a key)
+cd backend && python -m pytest -v                       # 96 tests incl. 9 Hypothesis properties (live LLM test skips without a key)
 cd frontend && npm run build && npx tsc --noEmit
 python .kiro/hooks/scripts/legacylens_checks.py release # secrets/repo rules + all of the above
 ```
@@ -158,7 +158,7 @@ Everything here was built in the Kiro IDE. These are the parts of `.kiro/` and w
 | **Hooks** | `.kiro/hooks/` + `scripts/legacylens_checks.py` | Type hints + pytest on every backend save, `tsc` on frontend saves, failing checks fed back into the next prompt, a pre-push gate (secrets, `.env`, ignored `.kiro/`, incomplete specs), and an API-contract reminder. |
 | **Custom agent** | `.kiro/agents/grounding-auditor.md` | A read-only reviewer (writes denied, shell limited to git, pytest and the release check). It loads all steering files and audits a change for fabrication, missing heuristic labels and contract drift. |
 | **MCP** | `.kiro/settings/mcp.json` | Filesystem and git servers for workspace and history access. They need `npx` and `uvx` on the PATH. |
-| **Property-based tests** | `backend/tests/test_properties.py` | 7 Hypothesis properties checked against brute-force references, listed in `design.md` §7. Mutation checks confirm they fail on real bugs. |
+| **Property-based tests** | `backend/tests/test_properties.py` | 9 Hypothesis properties checked against brute-force references, listed in `design.md` §7. Mutation checks confirm they fail on real bugs. |
 
 The main steering rule, *never fabricate symbols, paths or call relationships*, is enforced in five places:
 - the parser lists unresolved imports instead of guessing;

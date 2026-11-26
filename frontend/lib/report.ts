@@ -45,7 +45,7 @@ export function buildMarkdownReport(graph: GraphPayload, impact: ImpactReport | 
     const node = graph.nodes.find((n) => n.id === impact.target_id);
     out.push(`## LegacyLens blast radius: ${code(impact.target_id)}`, "");
     out.push(
-      `**Repository:** ${code(graph.repo_name)} (${origin}) · **Risk score:** ${impact.risk_score}/100 (${riskLabel(impact.risk_score)})`,
+      `**Repository:** ${code(graph.repo_name)} (${origin}) · **Risk score (heuristic):** ${impact.risk_score}/100 (${riskLabel(impact.risk_score)}) = 20 × ${impact.direct_impacts.length} direct + 10 × ${impact.transitive_impacts.length} transitive, capped at 100`,
       `**Impact:** ${impact.direct_impacts.length} direct · ${impact.transitive_impacts.length} transitive`,
       "",
     );

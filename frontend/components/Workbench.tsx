@@ -12,7 +12,7 @@ import {
   loadSample,
   withWakeRetry,
 } from "@/lib/api";
-import { architectureHealth, localBlastRadius, topHotspot } from "@/lib/graphAlgo";
+import { architectureHealth, localBlastRadius, riskBreakdown, topHotspot } from "@/lib/graphAlgo";
 import { whatBreaksQuestion } from "@/lib/questions";
 import sampleSnapshot from "@/lib/sample-graph.json";
 import type { LayoutMode } from "@/lib/graphLayout";
@@ -441,12 +441,14 @@ export default function Workbench() {
                   {activeImpact && (
                     <span
                       className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                      title={riskBreakdown(activeImpact)}
                       style={{
                         color: containment(activeImpact.risk_score).color,
                         background: `${containment(activeImpact.risk_score).color}14`,
                       }}
                     >
                       {activeImpact.risk_score}/100 blast radius
+                      <span className="ml-1 hidden text-[9px] font-semibold tracking-wide opacity-70 xl:inline">HEURISTIC</span>
                     </span>
                   )}
                 </>

@@ -293,6 +293,19 @@ export function symbolImpact(graph: GraphPayload, fileId: string, symbol: string
 
 // ---------------------------------------------------------------- polyglot bridges
 
+// ---------------------------------------------------------------- blast-radius score (heuristic)
+
+/** "20 × 1 direct + 10 × 2 transitive = 40 → 40/100": the risk score with this file's actual counts. */
+export function riskBreakdown(impact: ImpactReport): string {
+  const direct = impact.direct_impacts.length;
+  const transitive = impact.transitive_impacts.length;
+  const raw = 20 * direct + 10 * transitive;
+  return (
+    `Blast-radius score (heuristic, from the parsed graph): 20 × ${direct} direct + 10 × ${transitive} transitive = ${raw}` +
+    `${raw > 100 ? ", capped at 100" : ""} → ${impact.risk_score}/100`
+  );
+}
+
 // ---------------------------------------------------------------- architecture health (heuristic)
 
 /** Penalty weights (points out of 100). Shown verbatim in the UI tooltip. */

@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
+import { riskBreakdown } from "@/lib/graphAlgo";
 import type { GraphPayload, ImpactReport } from "@/lib/types";
 import { FilterChecks, RISK_COLORS, ROLE_COLORS, type GraphFilters } from "./GraphCanvas";
 import { IconCycle, IconSearch } from "./icons";
@@ -155,7 +156,10 @@ export default function Sidebar({ graph, impact, selectedId, filters, onFiltersC
                 style={{ width: `${activeImpact.risk_score}%`, background: containment(activeImpact.risk_score).color }}
               />
             </div>
-            <p className="mt-1 text-[11px] text-slate-500">Risk score {activeImpact.risk_score}/100 from parsed dependents</p>
+            <p className="mt-1 text-[11px] text-slate-500" title={riskBreakdown(activeImpact)}>
+              Risk score {activeImpact.risk_score}/100 (heuristic): {activeImpact.direct_impacts.length} direct ×20 +{" "}
+              {activeImpact.transitive_impacts.length} transitive ×10
+            </p>
           </>
         ) : (
           <p className="text-[11px] text-slate-400">Select a file to measure its blast containment.</p>

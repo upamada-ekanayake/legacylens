@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { refactoringWaves } from "@/lib/graphAlgo";
+import { refactoringWaves, riskBreakdown } from "@/lib/graphAlgo";
 import type { CodeEdge, CodeNode, GraphPayload, ImpactReport, RiskLevel, SymbolInfo, SymbolKind } from "@/lib/types";
 import { copyMarkdownReport, copyMermaidDiagram, exportManifest, exportSarif, useCopyFeedback } from "./ExportMenu";
 import { RISK_COLORS, ROLE_COLORS } from "./GraphCanvas";
@@ -44,7 +44,7 @@ function RefactoringWaves({ graph, selectedId, onSelect }: { graph: GraphPayload
       >
         <IconChevronDown size={13} className={`shrink-0 transition-transform ${open ? "rotate-180" : ""}`} />
         <IconWaves size={13} className="shrink-0 text-sky-600" />
-        Safe Refactoring Waves
+        Refactoring Waves (dependency-first)
         <span
           className="ml-auto min-w-0 truncate font-mono text-[10px] font-normal text-slate-400"
           title={selectedWave >= 0 ? `This file is in wave ${selectedWave + 1} of ${waves.length}` : undefined}
@@ -423,7 +423,11 @@ export default function BlastInspector({
                 </div>
                 <div
                   className="flex w-20 shrink-0 flex-col items-center rounded-lg border border-slate-200 px-2 py-1.5"
-                  title="Blast-radius score (heuristic): 20 per direct + 10 per transitive dependent in the parsed graph, capped at 100"
+                  title={
+                    activeImpact
+                      ? riskBreakdown(activeImpact)
+                      : "Blast-radius score (heuristic): 20 per direct + 10 per transitive dependent in the parsed graph, capped at 100"
+                  }
                 >
                   {loading && !activeImpact ? (
                     <IconSpinner size={20} className="my-2 text-sky-500" />
@@ -433,6 +437,7 @@ export default function BlastInspector({
                         {activeImpact.risk_score}
                       </span>
                       <span className="text-[10px] text-slate-400">/ 100</span>
+                      <span className="mt-0.5 text-[8px] font-semibold tracking-wide text-slate-400">HEURISTIC</span>
                       <span className="mt-0.5 whitespace-nowrap text-[9px] font-bold" style={{ color: containment(activeImpact.risk_score).color }}>
                         {containment(activeImpact.risk_score).label}
                       </span>

@@ -54,4 +54,4 @@ Every requirement follows the steering rules in `product.md` (never fabricate) a
 
 ## GI-7: Cross-language bridges and refactoring waves
 - "Cross-language bridges" highlights TS/JS → Python HTTP `calls` edges and dims other files.
-- "Safe Refactoring Waves" groups files into dependency-first waves of parallel PRs, with each cycle as one step.
+- "Refactoring Waves (dependency-first)" groups files into dependency-first waves of parallel PRs, with each cycle as one step.
