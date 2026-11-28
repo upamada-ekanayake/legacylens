@@ -9,6 +9,8 @@ import ast
 import posixpath
 import re
 import sys
+from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
@@ -278,6 +280,50 @@ def strip_js_comments(src: str) -> str:
     return "".join(out)
 
 
+def _js_string_spans(text: str) -> list[tuple[int, int]]:
+    """(start, end) of every string and template-literal body in comment-stripped JS/TS.
+
+    Matches that start inside one (e.g. `import x from "y"` written inside a template literal)
+    are not code and must not become imports, exports or symbols.
+    """
+    spans: list[tuple[int, int]] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in "'\"`":
+            start = i
+            i += 1
+            while i < n and text[i] != c and not (text[i] == "\n" and c != "`"):
+                i += 2 if text[i] == "\\" else 1
+            spans.append((start + 1, i))  # body only: the module specifier's own quotes stay outside
+        i += 1
+    return spans
+
+
+def _outside_strings(spans: list[tuple[int, int]]) -> Callable[[int], bool]:
+    starts = [s for s, _ in spans]
+
+    def ok(pos: int) -> bool:
+        k = bisect_right(starts, pos) - 1
+        return k < 0 or pos >= spans[k][1]
+
+    return ok
+
+
+_JS_DESTRUCTURED_EXPORT = re.compile(r"^export\s+(?:const|let|var)\s+([{\[])([^}\]=]*)[}\]]\s*(?::[^=\n]+)?=", re.M)
+
+
+def _destructured_names(body: str) -> list[str]:
+    """`a, b: c, d = 1, ...rest` -> [a, c, d, rest] (the local bindings an export creates)."""
+    names: list[str] = []
+    for part in body.split(","):
+        part = part.strip().removeprefix("...").split("=", 1)[0].strip()
+        binding = part.split(":", 1)[1].strip() if ":" in part else part
+        if re.fullmatch(_ID, binding):
+            names.append(binding)
+    return names
+
+
 def _js_summary(source: str) -> str:
     """First line of a leading /** */ or // comment block, after directives like "use client"."""
     text = source.lstrip("\ufeff")
@@ -310,7 +356,7 @@ _JS_DECL = re.compile(
     re.M,
 )
 _JS_FUNCTION_VALUE = re.compile(
-    rf"\s*(?::[^=\n]+)?=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=\n]+)?=>|{_ID}\s*=>)"
+    rf"\s*(?::[^=\n]+)?=\s*(?:async\s+)?(?:function\b|(?:<[^>\n]*>\s*)?\([^)]*\)\s*(?::[^=\n]+)?=>|{_ID}\s*=>)"
 )
 _JS_EXPORT_LIST = re.compile(r"^export\s+(?:type\s+)?\{([^}]*)\}(?!\s*from)", re.M)
 _JS_EXPORT_DEFAULT_NAME = re.compile(rf"^export\s+default\s+({_ID})\s*;?\s*$", re.M)
@@ -365,9 +411,14 @@ def analyze_js(path: str, source: str) -> FileFacts:
     facts.summary = _js_summary(source)
     text = strip_js_comments(source)
     facts.js_text = text
+    code = _outside_strings(_js_string_spans(text))
+
+    def find(pattern: re.Pattern[str]) -> list[re.Match[str]]:
+        """Matches whose keyword is in code, not inside a string or template literal."""
+        return [m for m in pattern.finditer(text) if code(m.start())]
 
     table = _SymbolTable()
-    for m in _JS_DECL.finditer(text):
+    for m in find(_JS_DECL):
         is_export = bool(m.group("export"))
         line = _line_of(text, m.start())
         if m.group("fname"):
@@ -392,27 +443,35 @@ def analyze_js(path: str, source: str) -> FileFacts:
         if m.group("default") and kind in ("function", "class"):
             facts.default_export = name
 
-    for m in _JS_EXPORT_LIST.finditer(text):
+    for m in find(_JS_DESTRUCTURED_EXPORT):
+        for name in _destructured_names(m.group(2)):
+            kind: SymbolKind = "constant" if _CONSTANT_NAME.match(name) else "variable"
+            table.add(name, kind, _line_of(text, m.start()), True)
+    for m in find(_JS_EXPORT_LIST):
         for original, alias in _brace_names(m.group(1)):
             table.mark_exported(original)
             if alias == "default":
                 facts.default_export = original
-    for m in _JS_EXPORT_DEFAULT_NAME.finditer(text):
+            elif alias != original and original in table.items:
+                # `export { a as b }`: importers ask for `b`, which is the parsed definition of `a`
+                source_symbol = table.items[original]
+                table.add(alias, source_symbol.kind, source_symbol.line, True)
+    for m in find(_JS_EXPORT_DEFAULT_NAME):
         if table.mark_exported(m.group(1)):
             facts.default_export = m.group(1)
-    for m in _JS_CJS_EXPORT.finditer(text):
+    for m in find(_JS_CJS_EXPORT):
         name = m.group(1)
         if not table.mark_exported(name):
             kind = "function" if _JS_FUNCTION_VALUE.match(text, m.end() - 1) else "variable"
             table.add(name, kind, _line_of(text, m.start()), True)
-    for m in _JS_CJS_OBJECT.finditer(text):
+    for m in find(_JS_CJS_OBJECT):
         for part in m.group(1).split(","):
             key = part.split(":", 1)[0].strip()
             value = part.split(":", 1)[1].strip() if ":" in part else key
             if re.fullmatch(_ID, key) and not table.mark_exported(key) and not table.mark_exported(value):
                 table.add(key, "variable", _line_of(text, m.start()), True)
 
-    for m in _JS_SERVER_ROUTE.finditer(text):
+    for m in find(_JS_SERVER_ROUTE):
         method = "ANY" if m.group(1) == "all" else m.group(1).upper()
         route = Route(method=method, path=m.group(2).rstrip("/") or "/", line=_line_of(text, m.start()))
         facts.routes.append(route)
@@ -422,7 +481,7 @@ def analyze_js(path: str, source: str) -> FileFacts:
     def imp(spec: str) -> JsImport:
         return facts.js_imports.setdefault(spec, JsImport())
 
-    for m in _JS_IMPORT_FROM.finditer(text):
+    for m in find(_JS_IMPORT_FROM):
         clause, record = m.group(1).strip(), imp(m.group(2))
         ns = re.search(r"\*\s*as\s+([\w$]+)", clause)
         if ns:
@@ -437,13 +496,13 @@ def analyze_js(path: str, source: str) -> FileFacts:
         head = clause.split("{", 1)[0].split("*", 1)[0].strip().rstrip(",").strip()
         if head and re.fullmatch(_ID, head):
             record.default = True
-    for m in _JS_IMPORT_BARE.finditer(text):
+    for m in find(_JS_IMPORT_BARE):
         imp(m.group(1))
-    for m in _JS_REEXPORT.finditer(text):
+    for m in find(_JS_REEXPORT):
         record = imp(m.group(2))
         if m.group(1).startswith("{"):
             record.names.update(original for original, _ in _brace_names(m.group(1)[1:-1]) if original != "default")
-    for m in _JS_REQUIRE_BIND.finditer(text):
+    for m in find(_JS_REQUIRE_BIND):
         binding, record = m.group(1), imp(m.group(2))
         if binding.startswith("{"):
             for part in binding[1:-1].split(","):
@@ -453,10 +512,10 @@ def analyze_js(path: str, source: str) -> FileFacts:
         else:
             record.namespace_aliases.add(binding)
     for pattern in (_JS_REQUIRE, _JS_DYNAMIC_IMPORT):
-        for m in pattern.finditer(text):
+        for m in find(pattern):
             imp(m.group(1))
 
-    for m in _JS_FETCH.finditer(text):
+    for m in find(_JS_FETCH):
         client_path = _normalize_client_path(m.group(2))
         if not client_path:
             continue
@@ -468,7 +527,7 @@ def analyze_js(path: str, source: str) -> FileFacts:
         else:
             method = "GET"
         facts.http_calls.append(HttpCall(method=method, path=client_path))
-    for m in _JS_AXIOS.finditer(text):
+    for m in find(_JS_AXIOS):
         client_path = _normalize_client_path(m.group(3))
         if client_path:
             facts.http_calls.append(HttpCall(method=m.group(1).upper(), path=client_path))
