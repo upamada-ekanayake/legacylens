@@ -391,7 +391,7 @@ export default function BlastInspector({
             <section className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
               <div className="flex items-start gap-3">
                 <div className="min-w-0 flex-1">
-                  <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: ROLE_COLORS.seed }}>
+                  <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-sky-700">
                     Detonation target
                   </p>
                   <p className="truncate font-mono text-sm font-semibold text-slate-900" title={node.path}>
@@ -433,12 +433,12 @@ export default function BlastInspector({
                     <IconSpinner size={20} className="my-2 text-sky-500" />
                   ) : activeImpact ? (
                     <>
-                      <span className="text-2xl font-bold leading-none tabular-nums" style={{ color: containment(activeImpact.risk_score).color }}>
+                      <span className="text-2xl font-bold leading-none tabular-nums" style={{ color: containment(activeImpact.risk_score).text }}>
                         {activeImpact.risk_score}
                       </span>
                       <span className="text-[10px] text-slate-400">/ 100</span>
                       <span className="mt-0.5 text-[8px] font-semibold tracking-wide text-slate-400">HEURISTIC</span>
-                      <span className="mt-0.5 whitespace-nowrap text-[9px] font-bold" style={{ color: containment(activeImpact.risk_score).color }}>
+                      <span className="mt-0.5 whitespace-nowrap text-[9px] font-bold" style={{ color: containment(activeImpact.risk_score).text }}>
                         {containment(activeImpact.risk_score).label}
                       </span>
                       <span
@@ -454,7 +454,7 @@ export default function BlastInspector({
                       </span>
                     </>
                   ) : (
-                    <span className="py-2 text-lg text-slate-300">—</span>
+                    <span className="py-2 text-lg text-slate-300" aria-hidden="true">—</span>
                   )}
                 </div>
               </div>

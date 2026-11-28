@@ -20,6 +20,10 @@
   --ll-bridge-fill: #f5f3ff;
   --ll-edge: #94a3b8;
   --ll-edge-focus: #475569;
+  /* risk-level text (bars and tints keep the brighter role colors); all >= 4.5:1 on white */
+  --ll-risk-critical-text: #be123c;
+  --ll-risk-elevated-text: #c2410c;
+  --ll-risk-contained-text: #047857;
 }
 
 /*
@@ -41,13 +45,16 @@ html.midnight {
   --ll-bridge-fill: #231a45;
   --ll-edge: #6b7a93;
   --ll-edge-focus: #e2e8f0;
+  --ll-risk-critical-text: #fb7185;
+  --ll-risk-elevated-text: #fb923c;
+  --ll-risk-contained-text: #34d399;
   --color-white: oklch(19.5% 0.035 262);
   --color-slate-50: oklch(23% 0.035 262);
   --color-slate-100: oklch(15.5% 0.035 264);
   --color-slate-200: oklch(31% 0.035 260);
   --color-slate-300: oklch(39% 0.035 258);
-  --color-slate-400: oklch(62% 0.035 257);
-  --color-slate-500: oklch(69% 0.035 257);
+  --color-slate-400: oklch(68% 0.035 257);
+  --color-slate-500: oklch(73% 0.035 257);
   --color-slate-600: oklch(77% 0.03 257);
   --color-slate-700: oklch(84% 0.025 257);
   --color-slate-800: oklch(90% 0.018 257);
@@ -171,4 +178,10 @@ svg text {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
   }
+}
+
+/* WCAG AA for small grey labels in Daylight: Tailwind's slate-400 is 2.6:1 on white, slate-500 is 4.8:1.
+   Text only; borders, dividers and icons that use slate-400 keep their color. Unlayered, so it wins over utilities. */
+html:not(.midnight) .text-slate-400 {
+  color: var(--color-slate-500);
 }

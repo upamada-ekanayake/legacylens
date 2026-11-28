@@ -16,10 +16,11 @@ interface Props {
   onOpenCycleBreaker: (cycleIndex: number) => void;
 }
 
-export function containment(score: number): { label: string; color: string } {
-  if (score >= 60) return { label: "CRITICAL", color: "#e11d48" };
-  if (score >= 30) return { label: "ELEVATED", color: "#f97316" };
-  return { label: "CONTAINED", color: "#10b981" };
+/** `color` for bars and tints; `text` is a theme-aware color that meets WCAG AA for text. */
+export function containment(score: number): { label: string; color: string; text: string } {
+  if (score >= 60) return { label: "CRITICAL", color: "#e11d48", text: "var(--ll-risk-critical-text)" };
+  if (score >= 30) return { label: "ELEVATED", color: "#f97316", text: "var(--ll-risk-elevated-text)" };
+  return { label: "CONTAINED", color: "#10b981", text: "var(--ll-risk-contained-text)" };
 }
 
 export default function Sidebar({ graph, impact, selectedId, filters, onFiltersChange, onSelect, onOpenCycleBreaker }: Props) {
@@ -79,7 +80,7 @@ export default function Sidebar({ graph, impact, selectedId, filters, onFiltersC
                     <span className="min-w-0 flex-1 truncate font-mono">{n.path}</span>
                     {color && <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />}
                     {(fanIn.get(n.id) ?? 0) > 0 && (
-                      <span className="shrink-0 font-mono text-[10px] text-slate-400" title="Files that import this file">
+                      <span className="shrink-0 font-mono text-[10px] text-slate-600" title="Files that import this file">
                         ←{fanIn.get(n.id)}
                       </span>
                     )}
@@ -101,7 +102,7 @@ export default function Sidebar({ graph, impact, selectedId, filters, onFiltersC
             Cycle autopsy
             <span
               className={`rounded px-1 font-mono text-[10px] normal-case ${
-                graph.cycles.length ? "bg-rose-100 text-rose-700" : "bg-slate-100 text-slate-500"
+                graph.cycles.length ? "bg-rose-100 text-rose-700" : "bg-slate-100 text-slate-600"
               }`}
             >
               {graph.cycles.length}
@@ -146,7 +147,7 @@ export default function Sidebar({ graph, impact, selectedId, filters, onFiltersC
           <>
             <div className="mb-1 flex items-center justify-between text-xs whitespace-nowrap">
               <span className="font-medium text-slate-700">Blast containment</span>
-              <span className="font-bold" style={{ color: containment(activeImpact.risk_score).color }}>
+              <span className="font-bold" style={{ color: containment(activeImpact.risk_score).text }}>
                 {containment(activeImpact.risk_score).label}
               </span>
             </div>

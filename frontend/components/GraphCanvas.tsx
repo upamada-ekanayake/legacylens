@@ -466,7 +466,7 @@ export default function GraphCanvas({
               key={m}
               type="button"
               onClick={() => onModeChange(m)}
-              className={`h-6 rounded px-2.5 ${mode === m ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
+              className={`h-6 rounded px-2.5 ${mode === m ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-800"}`}
               aria-pressed={mode === m}
               aria-label={`${first} ${second}`}
             >
@@ -554,7 +554,7 @@ export default function GraphCanvas({
             </code>
             {syncLabel && (
               <span
-                className="flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500"
+                className="flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600"
                 role="status"
                 title="Blast radius shown from the in-browser analysis; confirming with the backend engine"
               >
@@ -566,8 +566,8 @@ export default function GraphCanvas({
               {hotspot && <HotspotChip hotspot={hotspot} selected={hotspot.id === selectedId} onSelect={onSelect} />}
               {activeImpact && (
                 <span className="hidden shrink-0 text-slate-500 min-[1200px]:inline">
-                  <b className="text-orange-600">{activeImpact.direct_impacts.length}</b> direct ·{" "}
-                  <b className="text-yellow-600">{activeImpact.transitive_impacts.length}</b> transitive
+                  <b className="text-orange-700">{activeImpact.direct_impacts.length}</b> direct ·{" "}
+                  <b className="text-yellow-700">{activeImpact.transitive_impacts.length}</b> transitive
                 </span>
               )}
             </span>
@@ -577,7 +577,7 @@ export default function GraphCanvas({
             <span className="hidden min-w-0 truncate text-slate-500 sm:inline">Click any file to trace its blast radius. Drag to pan, scroll to zoom.</span>
             <span className="ml-auto flex min-w-0 items-center gap-2">
               {syncLabel && (
-                <span className="flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500" role="status">
+                <span className="flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600" role="status">
                   <IconSpinner size={11} /> <span className="sr-only sm:not-sr-only">{syncLabel}</span>
                 </span>
               )}

@@ -100,7 +100,7 @@ export default function CommandBar({
         >
           {busy === "sample" ? <IconSpinner size={14} /> : <IconBolt size={14} />}
           <span className="hidden sm:inline">Load Sample</span>
-          <span className="hidden text-amber-600 lg:inline">(Py + TS)</span>
+          <span className="hidden text-amber-700 lg:inline">(Py + TS)</span>
         </button>
       </form>
 
@@ -110,11 +110,11 @@ export default function CommandBar({
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
             <b className="font-semibold text-slate-800">{graph.nodes.length}</b> files
           </span>
-          <span className="text-slate-300">•</span>
+          <span className="text-slate-300" aria-hidden="true">•</span>
           <span>
             <b className="font-semibold text-slate-800">{graph.edges.length}</b> edges
           </span>
-          <span className="text-slate-300">•</span>
+          <span className="text-slate-300" aria-hidden="true">•</span>
           <span className={`flex items-center gap-1 ${graph.cycles.length ? "text-rose-600" : ""}`}>
             <IconCycle size={12} />
             <b className="font-semibold">{graph.cycles.length}</b> {graph.cycles.length === 1 ? "cycle" : "cycles"}

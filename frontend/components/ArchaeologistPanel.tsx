@@ -355,7 +355,7 @@ export default function ArchaeologistPanel({
               <IconMic size={12} /> {listening ? "Listening…" : "Voice input ready"}
             </span>
           ) : (
-            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-500" title="This browser has no Web Speech recognition. Text chat works normally.">
+            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600" title="This browser has no Web Speech recognition. Text chat works normally.">
               Voice unavailable
             </span>
           )}

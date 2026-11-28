@@ -179,7 +179,7 @@ function SymbolTab({ graph, targetId, onSelect }: { graph: GraphPayload; targetI
                   symbol === s.name ? "border-sky-400 bg-sky-50 text-sky-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"
                 }`}
               >
-                <span className="font-mono text-[10px] text-slate-400">{KIND_LABEL[s.kind]}</span>
+                <span className="font-mono text-[10px] text-slate-600">{KIND_LABEL[s.kind]}</span>
                 <span className="truncate font-mono">{s.name}</span>
               </button>
             ))}
@@ -231,7 +231,7 @@ function SymbolTab({ graph, targetId, onSelect }: { graph: GraphPayload; targetI
                     uses {r.refs.join(", ")}
                   </span>
                 )}
-                <span className={`shrink-0 font-mono text-[10px] ${r.depth === "L1" ? "text-orange-600" : "text-yellow-600"}`}>{r.depth}</span>
+                <span className={`shrink-0 font-mono text-[10px] ${r.depth === "L1" ? "text-orange-700" : "text-yellow-700"}`}>{r.depth}</span>
               </li>
             ))}
           </ul>
