@@ -12,13 +12,13 @@ Built for **Kiroween 2026, Frankenstein category**.
 
 ## The problem
 
-Opening an unfamiliar or legacy repository raises the same three questions:
+Engineers joining a team, inheriting a service or refactoring a shared module in an unfamiliar repository ask the same three questions:
 
 1. How do these modules connect?
 2. If I change this file, what else breaks?
 3. Where do I start refactoring without making it worse?
 
-Grep and IDE "find usages" answer these one symbol at a time. LegacyLens answers them for the whole repo in a few seconds, and every claim points at a real file and line.
+Grep and IDE "find usages" answer these one symbol at a time and stop at the language boundary, so a TypeScript client calling a Python route is invisible. AI chat answers for the whole repo but can invent files and call chains, so its answers have to be checked by hand. LegacyLens answers for the whole repo in a few seconds from parsed code, and every claim points at a real file and line.
 
 ## What it does
 
@@ -66,6 +66,20 @@ Grep and IDE "find usages" answer these one symbol at a time. LegacyLens answers
   - Text chat works in any browser; voice works where the Web Speech API is available.
   - The bundled sample works offline.
   - An error boundary (`frontend/app/error.tsx`) replaces a blank page with a retry if rendering ever fails.
+
+## Scope and limits
+
+LegacyLens reports what static analysis can see, and says so where it stops:
+
+- **Languages:** `.py`, `.ts`/`.tsx`, `.js`/`.jsx`, `.mjs`/`.cjs`. Other files are skipped.
+- **Size:** up to 50 source files per repository (breadth-first, directory depth ≤ 4). Bigger repositories show a truncation notice.
+- **Static analysis:** imports built at runtime (computed `import()`, `importlib`, `getattr`) and namespace access the parser cannot match are not edges. The simulator says such access "cannot be ruled out" instead of calling a file safe.
+- **Cross-language links:** a `fetch`/`axios` call with a literal path is matched to a FastAPI, Flask or Express route.
+- **Type-only imports:** imports under `if TYPE_CHECKING:` count as dependencies, so a loop made only of them can remain after a refactor patch.
+- **Source previews:** the first 400 lines of each file. Refactor templates are offered only for definitions inside that range.
+- **Refactor patches:** a patch removes one import. When the Cycle Breaker needs several cuts, the panel says how many remain.
+- **Scores:** the risk and health scores are heuristics with published formulas, labeled `HEURISTIC` in the UI.
+- **AI answers:** when the provider is rate-limited or times out, you get an answer computed from the graph, labeled "graph-only fallback".
 
 ## The Frankenstein architecture
 
@@ -122,7 +136,7 @@ The sample loads automatically. If you change the parser or the sample source, r
 Run the checks:
 
 ```bash
-cd backend && python -m pytest -v                       # 96 tests incl. 9 Hypothesis properties (live LLM test skips without a key)
+cd backend && python -m pytest -v                       # 105 tests incl. 9 Hypothesis properties, plus 1 live LLM test that skips without a key
 cd frontend && npm run build && npx tsc --noEmit
 python .kiro/hooks/scripts/legacylens_checks.py release # secrets/repo rules + all of the above
 ```

@@ -92,6 +92,8 @@ The release gate caught a real bug: a template `.gitignore` rule (`lib/`) was si
 
 ## Challenges we ran into
 
+- **Text that looks like code.** An `import` written inside a TypeScript template literal created a dependency that does not exist. The scanner now skips anything inside a string, and a regression test covers it.
+
 - **Cross-language links without false positives.** Route matching needs a matching method and at least one literal path segment, so `/{id}` never matches everything.
 - **Demo resilience on free hosting.** The prerendered sample, optimistic in-browser analysis and cold-start retries keep the app usable while the backend wakes.
 - **LLM quotas during judging.** We added a second-key retry and a deterministic, graph-only fallback that is clearly labeled and never cached.
@@ -100,7 +102,7 @@ The release gate caught a real bug: a template `.gitignore` rule (`lib/`) was si
 ## Accomplishments we're proud of
 
 - No fabricated relationship anywhere in the product. This is enforced by tests, including a property test, rather than just promised.
-- 96 backend tests (9 of them property-based) and 138 browser end-to-end checks.
+- 105 backend tests (9 of them property-based), run by the release gate before every push.
 - A refactor patch that applies with `git apply`, breaks a real cycle and still runs.
 
 ## What we learned
