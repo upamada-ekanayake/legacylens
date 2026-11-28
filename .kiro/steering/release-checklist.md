@@ -11,7 +11,8 @@ Pull in with `#release-checklist` before pushing to `main` or recording the demo
 1. `python .kiro/hooks/scripts/legacylens_checks.py release`: repo rules (secrets, `.env`, whole `.kiro/` committed, each spec has requirements/design/tasks), backend type hints + tests, frontend typecheck + build. Set `LEGACYLENS_NODE` if Node is not on PATH.
 2. If `backend/app/parser.py` or `backend/app/sample_data.py` changed: `cd backend && python -m app.export_sample`, and commit `frontend/lib/sample-graph.json`.
 3. `cd frontend && npm run lint`.
-4. Small, focused commits. The `pre-push-release-gate` hook blocks the push on rule violations.
+4. If files were added, removed or changed: `python .kiro/hooks/scripts/codebase_doc.py` regenerates `docs/CODEBASE.md` (the repo tree, screenshots and every tracked file).
+5. Small, focused commits. The `pre-push-release-gate` hook blocks the push on rule violations.
 
 ## After the deploy (Render backend, Vercel frontend)
 
