@@ -6,7 +6,7 @@ Built for **Kiroween 2026, Frankenstein category**.
 
 **Live demo:** https://legacylens-eight.vercel.app (no login; the sample loads instantly) · **Backend:** https://legacylens-blqx.onrender.com/health · **Video:** [YouTube link] · **License:** MIT
 
-![Blast radius of backend/auth.py: one direct and two transitive dependents, with the Health 81 HEURISTIC badge and Top hotspot chip in the trace bar](docs/images/blast-radius.png)
+![Blast radius of backend/auth.py: one direct and two transitive dependents, with the Health 81 HEURISTIC badge and Top hotspot chip in the trace bar](docs/images/screenshots/01-blast-radius.png)
 
 > Free-tier note: the backend sleeps when idle, so the first request can take about 45 s. The graph, blast radius and exports keep working from the bundled sample meanwhile.
 
@@ -149,7 +149,7 @@ Everything is optional. Keys go in git-ignored `.env` files only.
 
 ## How Kiro was used
 
-Everything here was built in the Kiro IDE. These are the parts of `.kiro/` and what each one did for the project. The full write-up is in [`docs/devpost-submission.md`](docs/devpost-submission.md).
+Everything here was built in the Kiro IDE. These are the parts of `.kiro/` and what each one did for the project. The full write-up is in [`docs/devpost-submission.md`](docs/devpost-submission.md). [`docs/CODEBASE.md`](docs/CODEBASE.md) has the whole repository in one file: the tree, the screenshots and every tracked file's contents.
 
 | Kiro feature | Where | What it did for this project |
 |---|---|---|
@@ -169,9 +169,19 @@ The main steering rule, *never fabricate symbols, paths or call relationships*, 
 
 The release gate caught a real bug: a template `.gitignore` rule (`lib/`) was hiding `frontend/lib/`.
 
-| Cycle Breaker refactor diff | Mobile drawer |
+
+## Screenshots
+
+Taken from the live site (https://legacylens-eight.vercel.app) with the Render backend.
+
+| | |
 |---|---|
-| ![Refactor diff panel with a template patch and Copy Patch button](docs/images/refactor-diff.png) | ![Inspector and AI drawer on a 390 px phone](docs/images/mobile-drawer.png) |
+| **Blast radius**: `auth.py` traced, with the Health 81 HEURISTIC badge and the Top hotspot chip<br>![Blast radius of backend/auth.py](docs/images/screenshots/01-blast-radius.png) | **Midnight Lab + bridges**: the TS client → FastAPI route edge card<br>![Dark theme with the cross-language HTTP edge card pinned](docs/images/screenshots/02-midnight-bridges.png) |
+| **What-if simulator**: change `require_session`'s signature<br>![What-if simulator showing BREAKS and RE-TEST verdicts](docs/images/screenshots/03-what-if-simulator.png) | **Archaeologist AI**: grounded answer with clickable citations<br>![AI answer citing parsed files and symbols](docs/images/screenshots/04-archaeologist-ai.png) |
+| **Real repo**: psf/requests with the quick finder (`/` or Ctrl+K)<br>![psf/requests analyzed, quick finder searching for Session](docs/images/screenshots/05-requests-quick-finder.png) | **Cycle Breaker**: psf/requests' 8-file loop and the 9 imports to decouple<br>![Cycle Breaker on psf/requests](docs/images/screenshots/06-requests-cycle-breaker.png) |
+| **Generate Refactor Diff**: a labeled template patch with Copy Patch<br>![Refactor diff panel on psf/requests](docs/images/screenshots/07-requests-refactor-diff.png) | **Exports**: Markdown report, Mermaid diagram, SARIF, JSON<br>![Export menu open](docs/images/screenshots/08-export-menu.png) |
+| **Phone**: the graph fits at first paint<br>![LegacyLens on a 390 px phone](docs/images/screenshots/09-mobile.png) | **Phone drawer**: inspector and AI slide over the graph<br>![Inspector drawer on a phone](docs/images/screenshots/10-mobile-drawer.png) |
+| **Phone, file selected**: trace bar, health badge and hotspot stay on screen<br>![Phone with backend/auth.py selected](docs/images/screenshots/11-mobile-selected.png) | |
 
 ## License
 
