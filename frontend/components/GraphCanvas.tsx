@@ -547,7 +547,8 @@ export default function GraphCanvas({
         {selectedId ? (
           <>
             <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: ROLE_COLORS.seed }} />
-            <span className="shrink-0 font-medium text-slate-600">Blast trace:</span>
+            {/* Phones: the label and the sync text give way so the health badge and hotspot chip stay on screen. */}
+            <span className="hidden shrink-0 font-medium text-slate-600 sm:inline">Blast trace:</span>
             <code className="min-w-0 truncate rounded bg-sky-50 px-1.5 py-0.5 font-mono text-sky-700" title={selectedId}>
               {selectedId}
             </code>
@@ -557,7 +558,7 @@ export default function GraphCanvas({
                 role="status"
                 title="Blast radius shown from the in-browser analysis; confirming with the backend engine"
               >
-                <IconSpinner size={11} /> {syncLabel}
+                <IconSpinner size={11} /> <span className="sr-only sm:not-sr-only">{syncLabel}</span>
               </span>
             )}
             <span className="ml-auto flex min-w-0 items-center gap-2">
@@ -577,7 +578,7 @@ export default function GraphCanvas({
             <span className="ml-auto flex min-w-0 items-center gap-2">
               {syncLabel && (
                 <span className="flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500" role="status">
-                  <IconSpinner size={11} /> {syncLabel}
+                  <IconSpinner size={11} /> <span className="sr-only sm:not-sr-only">{syncLabel}</span>
                 </span>
               )}
               {health && <HealthBadge health={health} />}
@@ -808,8 +809,8 @@ export default function GraphCanvas({
         )}
       </div>
 
-      {/* legend */}
-      <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-600">
+      {/* legend (phones: bottom padding keeps the floating "Inspector & AI" button off the last row) */}
+      <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-slate-200 bg-white px-3 pt-2 pb-16 text-[11px] text-slate-600 md:pb-2">
         <Legend color={ROLE_COLORS.seed} label="Seed (changed file)" />
         <Legend color={ROLE_COLORS.direct} label="Direct impact (L1)" />
         <Legend color={ROLE_COLORS.transitive} label="Transitive impact (L2+)" />

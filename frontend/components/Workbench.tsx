@@ -432,15 +432,16 @@ export default function Workbench() {
                   cached
                 </span>
               )}
+              {/* Phones: the trace bar and the inspector drawer already show the file and its score. */}
               {selectedNode && (
                 <>
-                  <span className="shrink-0 text-slate-300">/</span>
-                  <code className="min-w-0 truncate rounded bg-sky-50 px-1.5 py-0.5 font-mono text-sky-700" title={selectedNode.path}>
+                  <span className="hidden shrink-0 text-slate-300 sm:inline">/</span>
+                  <code className="hidden min-w-0 truncate rounded bg-sky-50 sm:block px-1.5 py-0.5 font-mono text-sky-700" title={selectedNode.path}>
                     {selectedNode.path}
                   </code>
                   {activeImpact && (
                     <span
-                      className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                      className="hidden shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold sm:inline-block"
                       title={riskBreakdown(activeImpact)}
                       style={{
                         color: containment(activeImpact.risk_score).color,
