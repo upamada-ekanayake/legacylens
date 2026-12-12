@@ -276,7 +276,10 @@ export default function Workbench() {
   // repo instead; otherwise the sample is confirmed with the engine in the background. Deferred so
   // StrictMode's double-mount in dev cancels the first timer and only one request is sent.
   const initialLoad = useEffectEvent(() => {
-    const shared = new URLSearchParams(window.location.search).get("repo");
+    const params = new URLSearchParams(window.location.search);
+    // A saved report (?report=<name>) is the whole first paint: do not analyze anything.
+    if (params.get("report")) return;
+    const shared = params.get("repo");
     if (shared) {
       setRepoUrl(shared);
       setGraph(null);
