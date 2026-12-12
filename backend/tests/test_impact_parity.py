@@ -71,7 +71,8 @@ def test_browser_blast_radius_matches_engine(name: str) -> None:
     )
     assert proc.returncode == 0, proc.stderr
     browser = json.loads(proc.stdout)
-    assert len(browser) == len(graph.nodes)
-    for n in graph.nodes:
+    files = [n for n in graph.nodes if n.node_type == "file"]
+    assert len(browser) == len(files)
+    for n in files:
         engine = compute_blast_radius(n.id, graph.nodes, graph.edges).model_dump()
         assert browser[n.id] == engine, f"{name}:{n.id}"

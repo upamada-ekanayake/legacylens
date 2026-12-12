@@ -6,6 +6,7 @@ symbol reference is only recorded when the name is actually defined in the targe
 """
 
 import ast
+import os
 import posixpath
 import re
 import sys
@@ -19,17 +20,31 @@ from .models import CodeEdge, CodeNode, CycleInfo, SymbolInfo, SymbolKind
 
 PY_EXTENSIONS = (".py",)
 JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+GO_EXTENSIONS = (".go",)
+JAVA_EXTENSIONS = (".java",)
+CSHARP_EXTENSIONS = (".cs",)
+PHP_EXTENSIONS = (".php",)
 _STDLIB = frozenset(sys.stdlib_module_names)
-SUPPORTED_EXTENSIONS = PY_EXTENSIONS + JS_EXTENSIONS
+SUPPORTED_EXTENSIONS = (
+    PY_EXTENSIONS + JS_EXTENSIONS + GO_EXTENSIONS + JAVA_EXTENSIONS + CSHARP_EXTENSIONS + PHP_EXTENSIONS
+)
 MAX_SYMBOLS_PER_FILE = 80
 MAX_EXTERNAL_IMPORTS = 25
+MAX_FUNCTION_NODES = 2_000  # per graph: keeps the payload and the canvas bounded
+MAX_EXTERNAL_NODES = 200  # db_table + config_key nodes per graph
 MAX_SUMMARY_CHARS = 160
-PREVIEW_MAX_LINES = 400
-PREVIEW_MAX_CHARS = 24_000  # per file
+# V3 Part 2: the preview carries whole legacy files (the UI virtualizes rows). The caps below only
+# guard the payload: 5,000 lines / 400k chars per file, 4M chars per graph.
+PREVIEW_MAX_LINES = 5_000
+PREVIEW_MAX_CHARS = 400_000  # per file
 PREVIEW_MAX_LINE_CHARS = 400  # minified lines are cut so previews stay readable
-PREVIEW_TOTAL_CHARS = 600_000  # per graph; later files get no preview once the budget is spent
+PREVIEW_TOTAL_CHARS = 4_000_000  # per graph; later files get no preview once the budget is spent
 
-Language = Literal["python", "typescript", "javascript"]
+# Opt-in switch for the V2 Tree-sitter scanner (see treesitter_probe.py). Default off: the V1 scanner stays
+# the production path until the prototype passes its parity gates.
+USE_TREESITTER = os.getenv("LEGACYLENS_TS_PARSER", "").strip().lower() in ("1", "true", "yes", "on")
+
+Language = Literal["python", "typescript", "javascript", "go", "java", "csharp", "php"]
 
 _ID = r"[A-Za-z_$][\w$]*"
 _CONSTANT_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -46,6 +61,14 @@ def language_of(path: str) -> Language:
     lower = path.lower()
     if lower.endswith(PY_EXTENSIONS):
         return "python"
+    if lower.endswith(GO_EXTENSIONS):
+        return "go"
+    if lower.endswith(JAVA_EXTENSIONS):
+        return "java"
+    if lower.endswith(CSHARP_EXTENSIONS):
+        return "csharp"
+    if lower.endswith(PHP_EXTENSIONS):
+        return "php"
     return "typescript" if lower.endswith((".ts", ".tsx")) else "javascript"
 
 
@@ -96,9 +119,19 @@ class FileFacts:
     js_imports: dict[str, JsImport] = field(default_factory=dict)
     attr_uses: dict[str, set[str]] = field(default_factory=dict)  # python: local name -> attributes accessed
     js_text: str = ""  # comment-stripped JS/TS source (for alias.member lookups)
+    go_imports: list[str] = field(default_factory=list)  # Go package paths, e.g. "net/http", as written
+    java_imports: list[str] = field(default_factory=list)  # Java class paths, e.g. "java.util.*", as written
+    cs_imports: list[str] = field(default_factory=list)  # C# namespaces, e.g. "System.Text", as written
+    php_namespace: str = ""  # `namespace App\Http;`
+    php_imports: list[str] = field(default_factory=list)  # `use` class names, resolved aliases not applied
+    php_includes: list[str] = field(default_factory=list)  # literal `require`/`include` paths
     routes: list[Route] = field(default_factory=list)
     http_calls: list[HttpCall] = field(default_factory=list)
     parse_error: Optional[str] = None  # set when the file could not be parsed at all
+    # Function name -> the callees written inside its body (Tree-sitter only; empty for the V1 scanner).
+    function_calls: dict[str, list[str]] = field(default_factory=dict)
+    # Path-based fact: a test file is safer to change, so its risk score is halved.
+    is_test: bool = False
 
 
 def line_count(source: str) -> int:
@@ -535,7 +568,64 @@ def analyze_js(path: str, source: str) -> FileFacts:
 
 
 def analyze_file(path: str, source: str) -> FileFacts:
-    return analyze_python(path, source) if path.lower().endswith(PY_EXTENSIONS) else analyze_js(path, source)
+    if path.lower().endswith(PY_EXTENSIONS):
+        return analyze_python(path, source)
+    if path.lower().endswith(PHP_EXTENSIONS):
+        try:
+            from .php_parser import analyze_php_parsed
+
+            return analyze_php_parsed(path, source)
+        except Exception:  # a grammar problem must never lose the analysis
+            return FileFacts(
+                path=path,
+                language="php",
+                lines=line_count(source),
+                parse_error="The PHP grammar could not read this file.",
+            )
+    if path.lower().endswith(CSHARP_EXTENSIONS):
+        try:
+            from .csharp_parser import analyze_csharp_parsed
+
+            return analyze_csharp_parsed(path, source)
+        except Exception:  # a grammar problem must never lose the analysis
+            return FileFacts(
+                path=path,
+                language="csharp",
+                lines=line_count(source),
+                parse_error="The C# grammar could not read this file.",
+            )
+    if path.lower().endswith(JAVA_EXTENSIONS):
+        try:
+            from .java_parser import analyze_java_parsed
+
+            return analyze_java_parsed(path, source)
+        except Exception:  # a grammar problem must never lose the analysis
+            return FileFacts(
+                path=path,
+                language="java",
+                lines=line_count(source),
+                parse_error="The Java grammar could not read this file.",
+            )
+    if path.lower().endswith(GO_EXTENSIONS):
+        try:
+            from .go_parser import analyze_go_parsed
+
+            return analyze_go_parsed(path, source)
+        except Exception:  # a grammar problem must never lose the analysis
+            return FileFacts(
+                path=path,
+                language="go",
+                lines=line_count(source),
+                parse_error="The Go grammar could not read this file.",
+            )
+    if USE_TREESITTER:
+        try:
+            from .treesitter_probe import analyze_js_ts_parsed
+
+            return analyze_js_ts_parsed(path, source)
+        except Exception:  # a Tree-sitter problem must never lose the analysis; fall back to the V1 scanner
+            pass
+    return analyze_js(path, source)
 
 
 # --------------------------------------------------------------------------- resolution
@@ -703,8 +793,26 @@ def source_preview(source: str) -> tuple[str, bool]:
     return "\n".join(kept), truncated
 
 
-def build_graph(files: dict[str, str]) -> tuple[list[CodeNode], list[CodeEdge], list[CycleInfo]]:
-    """Build nodes/edges from {path: source}. Edges only connect files that exist in `files`."""
+_TEST_DIRS = {"tests", "__tests__", "test", "spec"}
+
+
+def is_test_path(path: str) -> bool:
+    """True for paths that name a test: tests/ or __tests__/, test_*.py, *_test.py, *.test.*, *.spec.*."""
+    parts = path.lower().split("/")
+    name = parts[-1]
+    if any(part in _TEST_DIRS for part in parts[:-1]):
+        return True
+    return name.startswith("test_") or "_test." in name or ".test." in name or ".spec." in name
+
+
+def build_graph(
+    files: dict[str, str], churn: Optional[dict[str, int]] = None
+) -> tuple[list[CodeNode], list[CodeEdge], list[CycleInfo]]:
+    """Build nodes/edges from {path: source}. Edges only connect files that exist in `files`.
+
+    `churn` maps a path to the number of recent commits that touched it (0 when not measured).
+    """
+    churn = churn or {}
     paths = sorted(p for p in files if is_supported(p))
     known = set(paths)
     exact, suffix = _python_module_index(paths)
@@ -738,6 +846,18 @@ def build_graph(files: dict[str, str]) -> tuple[list[CodeNode], list[CodeEdge], 
                     add_edge(path, target, "imports", names & defined[target])
                 for alias, target in aliases.items():
                     add_edge(path, target, "imports", f.attr_uses.get(alias, set()) & defined[target])
+        elif f.language == "go":
+            # Package paths, not files: a Go file in the same package needs no import.
+            ext = list(f.go_imports)[:MAX_EXTERNAL_IMPORTS]
+        elif f.language == "java":
+            # Class paths, not files: a Java package is a directory, not an importable file.
+            ext = list(f.java_imports)[:MAX_EXTERNAL_IMPORTS]
+        elif f.language == "csharp":
+            # Namespaces, not files: `using System.Text` names no file to link to.
+            ext = list(f.cs_imports)[:MAX_EXTERNAL_IMPORTS]
+        elif f.language == "php":
+            # `use` names a class; includes name a file but are not linked here.
+            ext = (list(f.php_imports) + list(f.php_includes))[:MAX_EXTERNAL_IMPORTS]
         else:
             for spec, record in f.js_imports.items():
                 target = _resolve_js(path, spec, known)
@@ -785,11 +905,168 @@ def build_graph(files: dict[str, str]) -> tuple[list[CodeNode], list[CodeEdge], 
                 source_preview=preview,
                 source_preview_truncated=preview_truncated,
                 parse_error=f.parse_error,
+                is_test=is_test_path(p),
+                churn_count=max(0, int(churn.get(p, 0))),
             )
         )
     edges = [
         CodeEdge(source=s, target=t, relation=rel, symbols=sorted(syms))  # type: ignore[arg-type]
         for (s, t), (rel, syms) in sorted(edge_data.items())
     ]
+
+    function_nodes, function_edges = _function_subgraph(paths, facts)
+    nodes.extend(function_nodes)
+    edges.extend(function_edges)
+
+    external_nodes, external_edges = _external_subgraph(paths, files)
+    nodes.extend(external_nodes)
+    edges.extend(external_edges)
+
     assign_risk_levels(nodes, edges)
     return nodes, edges, find_cycles(nodes, edges)
+
+
+_SQL_STATEMENT = re.compile(r"\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b", re.I)
+_SQL_TABLE = re.compile(r"\b(?:FROM|JOIN|INTO|UPDATE)\s+([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)", re.I)
+_SQL_NOT_A_TABLE = {"select", "where", "set", "values", "table", "dual"}
+MAX_STRING_LITERAL = 2_000
+
+
+def _string_literals(source: str):
+    """Bodies of quoted strings, read with one forward scan.
+
+    A regex with a back-reference here took seconds on quote-heavy JS (V5 CI hung on a real repo),
+    because each failed match re-scanned the rest of the file.
+    """
+    index, length = 0, len(source)
+    while index < length:
+        quote = source[index]
+        if quote not in "'\"`":
+            index += 1
+            continue
+        chunk: list[str] = []
+        end = index + 1
+        while end < length and end - index <= MAX_STRING_LITERAL:
+            char = source[end]
+            if char == "\\" and end + 1 < length:
+                chunk.append(source[end + 1])
+                end += 2
+                continue
+            if char == quote:
+                yield "".join(chunk)
+                break
+            if char == "\n" and quote != "`":  # an unclosed quote ends at the line end
+                break
+            chunk.append(char)
+            end += 1
+        index = end + 1
+_CONFIG_KEY_RES = (
+    re.compile(r"\bprocess\.env\.([A-Za-z_][\w]*)"),
+    re.compile(r"""\bprocess\.env\[\s*['\"]([^'\"]+)['\"]\s*\]"""),
+    re.compile(r"""\bos\.(?:getenv|environ\.get)\(\s*['\"]([^'\"]+)['\"]"""),
+    re.compile(r"""\bos\.environ\[\s*['\"]([^'\"]+)['\"]\s*\]"""),
+    re.compile(r'''\bSystem\.getenv\(\s*"([^"]+)"'''),
+)
+
+
+def sql_tables(source: str) -> set[str]:
+    """Table names read from SQL inside string literals. Scanning only strings keeps `from x import y` out."""
+    tables: set[str] = set()
+    for body in _string_literals(source):
+        if not _SQL_STATEMENT.search(body):
+            continue
+        for table in _SQL_TABLE.findall(body):
+            name = table.split(".")[-1]
+            if name.lower() not in _SQL_NOT_A_TABLE:
+                tables.add(name)
+    return tables
+
+
+def config_keys(source: str) -> set[str]:
+    keys: set[str] = set()
+    for pattern in _CONFIG_KEY_RES:
+        keys.update(m.group(1) for m in pattern.finditer(source))
+    return keys
+
+
+def _external_subgraph(
+    paths: list[str], files: dict[str, str]
+) -> tuple[list[CodeNode], list[CodeEdge]]:
+    """db_table and config_key nodes, with one `uses` edge per file that mentions them."""
+    nodes: list[CodeNode] = []
+    edges: list[CodeEdge] = []
+    seen_nodes: dict[str, CodeNode] = {}
+    seen_edges: set[tuple[str, str]] = set()
+    for path in paths:
+        source = files[path]
+        refs = [(f"db:{name}", name, "db_table") for name in sorted(sql_tables(source))]
+        refs += [(f"config:{name}", name, "config_key") for name in sorted(config_keys(source))]
+        for node_id, label, node_type in refs:
+            if node_id not in seen_nodes:
+                if len(seen_nodes) >= MAX_EXTERNAL_NODES:
+                    continue
+                node = CodeNode(id=node_id, label=label, kind="dependency", node_type=node_type, path=node_id)
+                seen_nodes[node_id] = node
+                nodes.append(node)
+            if (path, node_id) not in seen_edges:
+                seen_edges.add((path, node_id))
+                edges.append(CodeEdge(source=path, target=node_id, relation="uses"))
+    return nodes, edges
+
+
+def _function_subgraph(
+    paths: list[str], facts: dict[str, FileFacts]
+) -> tuple[list[CodeNode], list[CodeEdge]]:
+    """Function nodes plus their `contains` and `calls` edges, capped at MAX_FUNCTION_NODES.
+
+    A callee is linked only to a function this analysis actually defined, and only when its name is
+    unambiguous across files. Otherwise the call stays unresolved instead of pointing at a guess.
+    """
+    owners: dict[str, set[str]] = {}
+    for path in paths:
+        for name in facts[path].function_calls:
+            owners.setdefault(name, set()).add(path)
+
+    nodes: list[CodeNode] = []
+    edges: list[CodeEdge] = []
+    seen_edges: set[tuple[str, str]] = set()
+    added = 0
+    for path in paths:
+        calls = facts[path].function_calls
+        if not calls:
+            continue
+        # Function nodes carry the declaration line so the UI can scroll the preview to it.
+        lines = {s.name: s.line for s in facts[path].symbols}
+        for name in sorted(calls):
+            if added >= MAX_FUNCTION_NODES:
+                return nodes, edges
+            node_id = f"{path}#{name}"
+            nodes.append(
+                CodeNode(
+                    id=node_id,
+                    label=name,
+                    kind="symbol",
+                    node_type="function",
+                    path=path,
+                    language=facts[path].language,
+                    start_line=lines.get(name),
+                )
+            )
+            added += 1
+            if (path, node_id) not in seen_edges:
+                seen_edges.add((path, node_id))
+                edges.append(CodeEdge(source=path, target=node_id, relation="contains"))
+            for callee in calls[name]:
+                short = callee.rsplit(".", 1)[-1].strip()
+                if not short:
+                    continue
+                candidates = owners.get(short, set())
+                if len(candidates) != 1:
+                    continue  # unknown or ambiguous: never guess
+                owner = next(iter(candidates))
+                target_id = f"{owner}#{short}"
+                if (node_id, target_id) in seen_edges:
+                    continue
+                seen_edges.add((node_id, target_id))
+                edges.append(CodeEdge(source=node_id, target=target_id, relation="calls"))
+    return nodes, edges

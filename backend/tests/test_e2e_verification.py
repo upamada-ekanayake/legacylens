@@ -94,7 +94,7 @@ def test_analyze_empty_repo_returns_exact_message(monkeypatch: pytest.MonkeyPatc
     assert response.json()["detail"] == "No supported source files found (.py, .ts, .js). Try the sample project."
 
 
-def test_analyze_respects_50_file_cap_and_depth_4(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_analyze_respects_500_file_cap_and_depth_4(monkeypatch: pytest.MonkeyPatch) -> None:
     def entry(path: str, typ: str = "file") -> dict:
         return {
             "type": typ, "path": path, "name": path.split("/")[-1], "size": 10,
@@ -124,11 +124,11 @@ def test_analyze_respects_50_file_cap_and_depth_4(monkeypatch: pytest.MonkeyPatc
         url = str(request.url)
         if url.startswith("https://raw.test/"):
             return httpx.Response(200, text="")
-        return httpx.Response(200, json=[entry(f"m{i}.py") for i in range(60)])
+        return httpx.Response(200, json=[entry(f"m{i}.py") for i in range(600)])
 
     _mock_github(monkeypatch, many)
     body = client.post("/api/analyze", json={"repo_url": "https://github.com/o/big"}).json()
-    assert len(body["nodes"]) == 50
+    assert len(body["nodes"]) == 500  # V2 cap
     assert body["truncated"] is True and body["truncation_notice"]
 
 

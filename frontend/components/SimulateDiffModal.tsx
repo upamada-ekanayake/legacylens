@@ -6,7 +6,8 @@ import { cycleBreakPlan, cyclePath, symbolImpact } from "@/lib/graphAlgo";
 import { askArchaeologist } from "@/lib/api";
 import { breakCycleQuestion, refactorDiffQuestion } from "@/lib/questions";
 import { contractsPath, planExtraction, validateAiPatch, type TemplateResult } from "@/lib/refactorDiff";
-import type { CodeEdge, GraphPayload, SymbolKind } from "@/lib/types";
+import type { CodeEdge, GraphPayload, PatchVerification, SymbolKind } from "@/lib/types";
+import { verifyPatch } from "@/lib/api";
 import { IconCycle, IconDiff, IconSparkle, IconSpinner, IconX } from "./icons";
 
 type Tab = "symbol" | "cycle";
@@ -435,6 +436,16 @@ type AiOutcome = { patch: string } | { reason: string } | null;
  */
 /** `cutsNeeded`: 1 when any single import breaks the loop, otherwise the size of the cut set (all are needed). */
 function RefactorDiffPanel({ graph, path, cuts, cutsNeeded }: { graph: GraphPayload; path: string[]; cuts: CodeEdge[]; cutsNeeded: number }) {
+  const [verification, setVerification] = useState<PatchVerification | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const cycleFiles = useMemo(() => [...new Set(path)], [path]);
+  const verifiableSources = useMemo(() => {
+    const sources: Record<string, string> = {};
+    for (const node of graph.nodes) {
+      if (cycleFiles.includes(node.id) && node.source_preview) sources[node.id] = node.source_preview;
+    }
+    return sources;
+  }, [graph.nodes, cycleFiles]);
   const plan = useMemo(() => planExtraction(graph, cuts, path), [graph, cuts, path]);
   const cut = plan?.cut ?? null;
   const newFile = useMemo(() => {
@@ -506,6 +517,34 @@ function RefactorDiffPanel({ graph, path, cuts, cutsNeeded }: { graph: GraphPayl
     setTimeout(() => setCopied("idle"), 1_600);
   };
 
+  /** Apply the patch in a backend sandbox, re-parse the files, and re-check the cycle. */
+  const runVerify = async () => {
+    if (Object.keys(verifiableSources).length < 2) {
+      setVerification({
+        verified: false,
+        message: "Source preview is needed for the cycle files before this patch can be checked.",
+        remaining_cycle: [],
+        applied_files: [],
+        new_files: [],
+      });
+      return;
+    }
+    setVerifying(true);
+    try {
+      setVerification(await verifyPatch({ sources: verifiableSources, patch, cycle_nodes: cycleFiles }));
+    } catch {
+      setVerification({
+        verified: false,
+        message: "The verification request failed. Check that the backend is running.",
+        remaining_cycle: [],
+        applied_files: [],
+        new_files: [],
+      });
+    } finally {
+      setVerifying(false);
+    }
+  };
+
   return (
     <section aria-label="Refactor diff" className="space-y-1.5">
       <div className="flex items-center gap-2">
@@ -524,6 +563,15 @@ function RefactorDiffPanel({ graph, path, cuts, cutsNeeded }: { graph: GraphPayl
           )}
           <button
             type="button"
+            onClick={() => void runVerify()}
+            disabled={verifying}
+            title="Apply this patch in a temporary directory, re-parse the files and re-check the cycle"
+            className="h-7 whitespace-nowrap rounded-md border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+          >
+            {verifying ? "Checking…" : "Verify cycle"}
+          </button>
+          <button
+            type="button"
             onClick={() => void copy()}
             className="h-7 whitespace-nowrap rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
           >
@@ -532,6 +580,25 @@ function RefactorDiffPanel({ graph, path, cuts, cutsNeeded }: { graph: GraphPayl
         </span>
       </div>
       {reason && <p className="text-[11px] text-amber-800">{reason}</p>}
+      {verification && (
+        <div
+          role="status"
+          className={`rounded-lg border px-3 py-2 text-[11px] ${
+            verification.verified
+              ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+              : "border-amber-200 bg-amber-50 text-amber-900"
+          }`}
+        >
+          <p className="font-semibold">
+            {verification.verified ? "✅ Verified: cycle broken" : "⚠️ Unverified: cycle may persist"}
+          </p>
+          <p className="mt-0.5">{verification.message}</p>
+          {verification.remaining_cycle.length > 0 && (
+            <p className="mt-1 font-mono text-[10px]">Still linked: {verification.remaining_cycle.join(" ↔ ")}</p>
+          )}
+          <p className="mt-1 text-[10px] opacity-80">Static check only: the patch is not executed.</p>
+        </div>
+      )}
       <pre className="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-2 font-mono text-[11px] leading-snug" aria-label="Unified diff">
         {patch.split("\n").map((line, i) => (
           <span

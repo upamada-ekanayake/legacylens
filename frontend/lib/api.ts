@@ -1,4 +1,4 @@
-import type { ApiStatus, AskResponse, CodeEdge, CodeNode, GraphPayload, ImpactReport } from "./types";
+import type { ApiStatus, AskResponse, CodeEdge, CodeNode, GraphPayload, ImpactReport, JobStatus, PatchVerification } from "./types";
 
 // Literal reference so Next.js inlines it at build time.
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
@@ -89,12 +89,46 @@ export function getStatus(): Promise<ApiStatus> {
   return request<ApiStatus>("/api/status", { method: "GET", timeoutMs: 5_000 });
 }
 
-export function analyzeRepo(repoUrl: string): Promise<GraphPayload> {
-  return request<GraphPayload>("/api/analyze", {
+/** V2 job polling: how often and how long the UI waits for a background analysis. */
+export const JOB_POLL_MS = 2_000;
+export const JOB_MAX_WAIT_MS = 180_000;
+
+function isJobStatus(body: GraphPayload | JobStatus): body is JobStatus {
+  return "status" in body && !("nodes" in body);
+}
+
+export function getJob(jobId: string): Promise<JobStatus> {
+  return request<JobStatus>(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "GET", timeoutMs: 10_000 });
+}
+
+/** Poll a pending job every 2 s until it finishes, then return the graph. */
+async function waitForJob(job: JobStatus): Promise<GraphPayload> {
+  if (!job.job_id) throw new ApiError("The server did not return a job id.", null);
+  const started = Date.now();
+  let current: JobStatus = job;
+  while (current.status === "pending" || current.status === "parsing") {
+    if (Date.now() - started > JOB_MAX_WAIT_MS) {
+      throw new ApiError("The analysis is taking longer than 3 minutes. Try a smaller repository.", null);
+    }
+    await new Promise((resolve) => setTimeout(resolve, JOB_POLL_MS));
+    current = await getJob(job.job_id);
+  }
+  if (current.status === "failed") throw new ApiError(current.error || "Analysis failed.", 400);
+  if (!current.graph) throw new ApiError("Analysis finished but returned no graph.", null);
+  return current.graph;
+}
+
+/**
+ * Analyze a repo. The backend answers at once with a saved graph (cache hit) or with a job id; this
+ * hides the difference from callers: a pending job is polled until the graph is ready.
+ */
+export async function analyzeRepo(repoUrl: string): Promise<GraphPayload> {
+  const first = await request<GraphPayload | JobStatus>("/api/analyze", {
     method: "POST",
-    body: JSON.stringify({ repo_url: repoUrl, use_sample: false }),
-    timeoutMs: 20_000, // backend caps GitHub ingestion at 10s
+    body: JSON.stringify({ repo_url: repoUrl, use_sample: false, async_job: true }),
+    timeoutMs: 30_000, // resolve-commit + cache lookup only; the parse happens in the background
   });
+  return isJobStatus(first) ? waitForJob(first) : first;
 }
 
 export function loadSample(): Promise<GraphPayload> {
@@ -121,11 +155,27 @@ export function fetchImpact(targetId: string, nodes: CodeNode[], edges: CodeEdge
   });
 }
 
+/** Backend applies the patch in a temp dir, re-parses, and re-checks the cycle (static check only). */
+export function verifyPatch(payload: {
+  sources: Record<string, string>;
+  patch: string;
+  cycle_nodes: string[];
+}): Promise<PatchVerification> {
+  return request<PatchVerification>("/api/verify-patch", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    timeoutMs: 45_000,
+  });
+}
+
 export function askArchaeologist(payload: {
   question: string;
   graph: GraphPayload | null;
   selected_node_id: string | null;
   impact_report: ImpactReport | null;
+  /** "trace_flow" asks the backend for the graph path to `trace_target` only. */
+  intent?: "ask" | "trace_flow";
+  trace_target?: string | null;
 }): Promise<AskResponse> {
   const graph = payload.graph ? { ...payload.graph, nodes: payload.graph.nodes.map(withoutPreview) } : null;
   return request<AskResponse>("/api/ask", {
@@ -133,4 +183,46 @@ export function askArchaeologist(payload: {
     body: JSON.stringify({ ...payload, graph }),
     timeoutMs: 60_000, // three LLM calls; usually 6-8s
   });
+}
+
+// ---------------------------------------------------------------- V5: onboarding and saved reports
+
+export interface OnboardingRow {
+  path: string;
+  risk_score: number;
+  direct: number;
+  transitive: number;
+  churn?: number;
+  is_test?: boolean;
+  language?: string;
+}
+
+export interface OnboardingSummary {
+  files: number;
+  riskiest: OnboardingRow[];
+  cycles: { files: string[]; description: string }[];
+  entry_points: { path: string; imported_by: number; symbols: number }[];
+  note?: string;
+}
+
+/** Graph summaries come from the parsed graph server-side; no GitHub call. */
+export function fetchOnboarding(graph?: GraphPayload | null): Promise<OnboardingSummary> {
+  return request<OnboardingSummary>("/api/onboarding", {
+    method: "POST",
+    ...(graph ? { body: JSON.stringify(graph) } : {}),
+    timeoutMs: 20_000,
+  });
+}
+
+export function saveReport(payload: { commit_sha: string; report_name: string; is_public: boolean }) {
+  return request<{ report_name: string; commit_sha: string; is_public: boolean }>("/api/save-report", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    timeoutMs: 15_000,
+  });
+}
+
+/** A public saved report, read from Postgres. 404 means missing, private, or misnamed. */
+export function loadReport(name: string): Promise<GraphPayload> {
+  return request<GraphPayload>(`/api/reports/${encodeURIComponent(name)}`, { method: "GET", timeoutMs: 20_000 });
 }

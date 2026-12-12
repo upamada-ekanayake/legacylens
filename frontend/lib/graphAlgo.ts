@@ -9,6 +9,36 @@ import type { CodeEdge, CodeNode, CycleInfo, GraphPayload, ImpactReport, Languag
 /** Code-point order, identical to Python's sorted() for these strings (localeCompare is not). */
 export const byCodePoint = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+/** V2 adds function-level nodes; every file-level view must ignore them. */
+export const isFileNode = (n: CodeNode) => (n.node_type ?? "file") === "file";
+
+/** The file-level graph: file nodes plus the edges between them (no `contains`, no functions). */
+export function fileOnlyGraph(graph: GraphPayload): GraphPayload {
+  const nodes = graph.nodes.filter(isFileNode);
+  const ids = new Set(nodes.map((n) => n.id));
+  return { ...graph, nodes, edges: graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target)) };
+}
+
+/**
+ * The internal function graph of one file: its function nodes and the `calls` edges between them.
+ * Only calls whose target is a function of the same file are kept, so the view never points at a
+ * node it does not draw (a call into another file stays invisible here by design).
+ */
+export function getFunctionSubgraph(graph: GraphPayload, filePath: string): { nodes: CodeNode[]; edges: CodeEdge[] } {
+  const nodes = graph.nodes
+    .filter((n) => n.node_type === "function" && n.path === filePath)
+    .sort((a, b) => (a.start_line ?? 0) - (b.start_line ?? 0) || byCodePoint(a.label, b.label));
+  const ids = new Set(nodes.map((n) => n.id));
+  const edges = graph.edges.filter((e) => e.relation === "calls" && ids.has(e.source) && ids.has(e.target));
+  return { nodes, edges };
+}
+
+/** The source line a function node points at, or null when the backend sent none. */
+export function functionFocusLine(node: CodeNode | undefined): number | null {
+  const line = node?.start_line;
+  return typeof line === "number" && Number.isInteger(line) && line >= 1 ? line : null;
+}
+
 function reverseAdjacency(edges: CodeEdge[]): Map<string, Set<string>> {
   const reverse = new Map<string, Set<string>>();
   for (const e of edges) {
@@ -35,16 +65,20 @@ function dependentsByDistance(targetIds: string[], edges: CodeEdge[], known: Set
 }
 
 export function localBlastRadius(graph: GraphPayload, targetId: string): ImpactReport | null {
-  const known = new Set(graph.nodes.map((n) => n.id));
+  const view = fileOnlyGraph(graph);
+  const known = new Set(view.nodes.map((n) => n.id));
   if (!known.has(targetId)) return null;
-  const distance = dependentsByDistance([targetId], graph.edges, known);
+  const target = view.nodes.find((n) => n.id === targetId);
+  const distance = dependentsByDistance([targetId], view.edges, known);
   const direct = [...distance].filter(([, d]) => d === 1).map(([id]) => id).sort(byCodePoint);
   const transitive = [...distance].filter(([, d]) => d >= 2).map(([id]) => id).sort(byCodePoint);
-  const riskScore = Math.min(100, direct.length * 20 + transitive.length * 10);
+  const churn = target?.churn_count ?? 0;
+  const raw = direct.length * 20 + transitive.length * 10 + churn * 2;
+  const riskScore = Math.min(100, Math.floor(raw * (target?.is_test ? 0.5 : 1)));
 
   const directSet = new Set(direct);
   const usage = new Map<string, Set<string>>();
-  for (const e of graph.edges) {
+  for (const e of view.edges) {
     if (e.target === targetId && directSet.has(e.source) && e.symbols?.length) {
       if (!usage.has(e.source)) usage.set(e.source, new Set());
       e.symbols.forEach((s) => usage.get(e.source)!.add(s));
@@ -56,6 +90,8 @@ export function localBlastRadius(graph: GraphPayload, targetId: string): ImpactR
   let notes = `${direct.length} direct and ${transitive.length} transitive dependents found in the parsed dependency graph.`;
   const used = new Set(Object.values(directSymbolUsage).flat());
   if (used.size) notes += ` ${used.size} of its symbols are referenced by direct dependents.`;
+  if (churn) notes += ` Changed in ${churn} recent commits.`;
+  if (target?.is_test) notes += " Marked as a test file; the score is halved.";
   if (graph.cycles.some((c) => c.nodes.includes(targetId))) notes += " Target is part of a circular dependency.";
 
   return {
@@ -80,6 +116,7 @@ export interface WaveGroup {
  * only on groups in earlier waves, so groups inside one wave can be refactored in parallel PRs.
  */
 export function refactoringWaves(graph: GraphPayload): WaveGroup[][] {
+  graph = fileOnlyGraph(graph);
   const known = new Set(graph.nodes.map((n) => n.id));
   const groupOf = new Map<string, string>(graph.nodes.map((n) => [n.id, n.id]));
   const members = new Map<string, string[]>(graph.nodes.map((n) => [n.id, [n.id]]));
@@ -239,7 +276,7 @@ export interface Hotspot {
  */
 export function topHotspot(graph: GraphPayload): Hotspot | null {
   let best: Hotspot | null = null;
-  for (const node of graph.nodes) {
+  for (const node of graph.nodes.filter(isFileNode)) {
     const r = localBlastRadius(graph, node.id);
     if (!r) continue;
     const candidate = { id: node.id, direct: r.direct_impacts.length, transitive: r.transitive_impacts.length, riskScore: r.risk_score };
@@ -271,6 +308,7 @@ export interface SymbolImpact {
 
 /** Files affected by changing `symbol` in `fileId` (or the whole file when symbol is null). */
 export function symbolImpact(graph: GraphPayload, fileId: string, symbol: string | null): SymbolImpact {
+  graph = fileOnlyGraph(graph);
   const known = new Set(graph.nodes.map((n) => n.id));
   const incoming = graph.edges.filter((e) => e.target === fileId && e.source !== fileId && known.has(e.source));
   const bySource = new Map<string, Set<string>>();
@@ -296,13 +334,14 @@ export function symbolImpact(graph: GraphPayload, fileId: string, symbol: string
 // ---------------------------------------------------------------- blast-radius score (heuristic)
 
 /** "20 × 1 direct + 10 × 2 transitive = 40 → 40/100": the risk score with this file's actual counts. */
-export function riskBreakdown(impact: ImpactReport): string {
+export function riskBreakdown(impact: ImpactReport, churn = 0, isTest = false): string {
   const direct = impact.direct_impacts.length;
   const transitive = impact.transitive_impacts.length;
-  const raw = 20 * direct + 10 * transitive;
+  const raw = 20 * direct + 10 * transitive + 2 * churn;
   return (
-    `Blast-radius score (heuristic, from the parsed graph): 20 × ${direct} direct + 10 × ${transitive} transitive = ${raw}` +
-    `${raw > 100 ? ", capped at 100" : ""} → ${impact.risk_score}/100`
+    `Blast-radius score (heuristic, from the parsed graph): 20 × ${direct} direct + 10 × ${transitive} transitive` +
+    `${churn ? ` + 2 × ${churn} churn` : ""} = ${raw}` +
+    `${isTest ? ", halved for a test file" : ""}${raw > 100 ? ", capped at 100" : ""} → ${impact.risk_score}/100`
   );
 }
 
@@ -331,6 +370,7 @@ export interface ArchitectureHealth {
  * clamped to 0–100. Null for an empty graph.
  */
 export function architectureHealth(graph: GraphPayload): ArchitectureHealth | null {
+  graph = fileOnlyGraph(graph);
   const n = graph.nodes.length;
   if (n === 0) return null;
   const known = new Set(graph.nodes.map((x) => x.id));
@@ -364,7 +404,7 @@ const family = (lang: Language | null | undefined) => (lang === "python" ? "pyth
 export function bridgeEdges(graph: GraphPayload): CodeEdge[] {
   const lang = new Map<string, CodeNode["language"]>(graph.nodes.map((n) => [n.id, n.language]));
   return graph.edges.filter((e) => {
-    if (e.relation !== "calls") return false;
+    if (e.relation !== "calls" || !lang.has(e.source) || !lang.has(e.target)) return false;
     const a = family(lang.get(e.source));
     const b = family(lang.get(e.target));
     return a !== null && b !== null && a !== b;

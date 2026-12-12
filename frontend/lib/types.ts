@@ -1,11 +1,11 @@
 // Mirrors backend/app/models.py. Keep in sync with the Pydantic schemas.
 
-export type NodeKind = "file" | "module" | "symbol";
+export type NodeKind = "file" | "module" | "symbol" | "dependency";
 export type RiskLevel = "low" | "medium" | "high";
-export type EdgeRelation = "imports" | "calls" | "extends";
+export type EdgeRelation = "imports" | "calls" | "extends" | "contains" | "uses";
 
 export type SymbolKind = "function" | "class" | "constant" | "variable" | "interface" | "type" | "enum" | "route";
-export type Language = "python" | "typescript" | "javascript";
+export type Language = "python" | "typescript" | "javascript" | "go" | "java" | "csharp" | "php";
 
 /** Top-level definition read from the file's AST/source; `line` is the real source line. */
 export interface SymbolInfo {
@@ -19,9 +19,15 @@ export interface CodeNode {
   id: string;
   label: string;
   kind: NodeKind;
+  /** V2/V3 nodes share the `nodes` array with file nodes. File-level views filter them out. */
+  node_type?: "file" | "function" | "db_table" | "config_key";
   path: string;
   summary: string;
   risk_level: RiskLevel;
+  /** Path-based fact: a test file's risk score is halved. */
+  is_test?: boolean;
+  /** How many of the last N commits touched this file (0 = not measured). */
+  churn_count?: number;
   language?: Language | null;
   lines?: number | null;
   symbols?: SymbolInfo[];
@@ -32,6 +38,8 @@ export interface CodeNode {
   source_preview_truncated?: boolean;
   /** Why the file yielded no symbols/imports (e.g. "SyntaxError at line 3: ..."); null when parsed. */
   parse_error?: string | null;
+  /** Function nodes only: the 1-based line where the function is declared. */
+  start_line?: number | null;
 }
 
 export interface CodeEdge {
@@ -45,6 +53,36 @@ export interface CodeEdge {
 export interface CycleInfo {
   nodes: string[];
   description: string;
+}
+
+/** Answer of POST /api/analyze with async_job, and of GET /api/jobs/{id}. */
+export interface JobStatus {
+  status: "pending" | "parsing" | "done" | "failed";
+  job_id?: string | null;
+  commit_sha?: string | null;
+  graph?: GraphPayload | null;
+  error?: string | null;
+}
+
+export interface PatchVerification {
+  verified: boolean;
+  message: string;
+  remaining_cycle: string[];
+  applied_files: string[];
+  new_files: string[];
+}
+
+export interface CompareChange {
+  removed_symbol: string;
+  defined_in: string;
+  broken_importers: string[];
+}
+
+export interface CompareReport {
+  from_sha: string;
+  to_sha: string;
+  changes: CompareChange[];
+  note: string;
 }
 
 export interface GraphPayload {

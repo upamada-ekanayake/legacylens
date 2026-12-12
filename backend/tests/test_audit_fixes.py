@@ -175,10 +175,13 @@ def test_env_seconds_tolerates_bad_values(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_oversized_posted_graphs_are_rejected() -> None:
+    from app.models import MAX_POSTED_EDGES, MAX_POSTED_NODES
+
     edge = {"source": "a", "target": "b"}
-    assert client.post("/api/impact", json={"target_id": "a", "edges": [edge] * 10_001}).status_code == 422
+    assert client.post("/api/impact", json={"target_id": "a", "edges": [edge] * (MAX_POSTED_EDGES + 1)}).status_code == 422
     graph = get_sample_graph().model_dump()
-    graph["nodes"] = graph["nodes"] * 101  # 505 nodes
+    copies = MAX_POSTED_NODES // len(graph["nodes"]) + 1
+    graph["nodes"] = graph["nodes"] * copies  # one node over the V2 limit
     assert client.post("/api/ask", json={"question": "x", "graph": graph}).status_code == 422
 
 

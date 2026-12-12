@@ -1,0 +1,62 @@
+name: LegacyLens architecture check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  legacylens:
+    name: Cycles and risky files
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Check the architecture
+        id: check
+        continue-on-error: true
+        working-directory: backend
+        run: |
+          python -m app.ci_check \
+            --repo-path .. \
+            --base-sha "${{ github.event.pull_request.base.sha }}" \
+            --head-sha "${{ github.event.pull_request.head.sha }}" | tee legacylens.txt
+
+      - name: Comment the result on the pull request
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("fs");
+            let body = "### LegacyLens architecture check\n\nThe check produced no output.";
+            try {
+              const report = fs.readFileSync("backend/legacylens.txt", "utf8").slice(0, 60000);
+              body = "### LegacyLens architecture check\n\n```\n" + report + "\n```\n\nStatic analysis of the parsed graph. Nothing is executed.";
+            } catch (error) {
+              body += "\n\n" + String(error);
+            }
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });
+
+      - name: Fail when the guardrail regressed
+        if: steps.check.outcome == 'failure'
+        run: exit 1

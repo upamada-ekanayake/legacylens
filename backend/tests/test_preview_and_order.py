@@ -13,6 +13,8 @@ client = TestClient(app)
 def test_sample_nodes_carry_verbatim_source_preview() -> None:
     graph = get_sample_graph()
     for node in graph.nodes:
+        if node.node_type != "file":
+            continue  # config/db dependency nodes have no source file
         assert node.source_preview == SAMPLE_FILES[node.id].rstrip("\n")
         assert node.source_preview_truncated is False
     auth = next(n for n in graph.nodes if n.id == "backend/auth.py")
@@ -21,12 +23,28 @@ def test_sample_nodes_carry_verbatim_source_preview() -> None:
 
 
 def test_source_preview_caps_lines_chars_and_minified_lines() -> None:
-    text, truncated = source_preview("\n".join(f"x{i} = {i}" for i in range(1000)))
+    text, truncated = source_preview("\n".join(f"x{i} = {i}" for i in range(parser.PREVIEW_MAX_LINES + 1)))
     assert truncated and len(text.split("\n")) == parser.PREVIEW_MAX_LINES
     text, truncated = source_preview("a = 1\r\n" + "b" * 5000 + "\r\nc = 3\r\n")
     lines = text.split("\n")
     assert truncated and lines[0] == "a = 1" and lines[1].endswith(" …") and len(lines[1]) < 500 and lines[2] == "c = 3"
     assert source_preview("") == ("", False)
+
+
+def test_thousand_line_file_is_returned_in_full() -> None:
+    """Part 2 gate: a 1,000-line file must come back whole, not cut at 400 lines."""
+    source = "\n".join(f"value_{i} = {i}" for i in range(1_000))
+    nodes, _, _ = build_graph({"legacy/big.py": source})
+    node = nodes[0]
+    assert node.source_preview is not None
+    assert node.source_preview.split("\n") == source.split("\n")
+    assert len(node.source_preview.split("\n")) == 1_000
+    assert node.source_preview_truncated is False
+
+
+def test_preview_cap_is_high_enough_for_legacy_files() -> None:
+    assert parser.PREVIEW_MAX_LINES >= 5_000
+    assert parser.PREVIEW_MAX_CHARS >= 400_000
 
 
 def test_graph_wide_preview_budget(monkeypatch: pytest.MonkeyPatch) -> None:

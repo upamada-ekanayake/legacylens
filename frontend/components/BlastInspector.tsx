@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { refactoringWaves, riskBreakdown } from "@/lib/graphAlgo";
+import { functionFocusLine, getFunctionSubgraph, refactoringWaves, riskBreakdown } from "@/lib/graphAlgo";
 import type { CodeEdge, CodeNode, GraphPayload, ImpactReport, RiskLevel, SymbolInfo, SymbolKind } from "@/lib/types";
 import { copyMarkdownReport, copyMermaidDiagram, exportManifest, exportSarif, useCopyFeedback } from "./ExportMenu";
 import { RISK_COLORS, ROLE_COLORS } from "./GraphCanvas";
@@ -21,6 +21,10 @@ interface Props {
   onAskAbout: (id: string) => void;
   /** Focus a symbol: selects `fileId` if needed, opens the source preview and highlights the symbol's line. */
   onFocusSymbol: (fileId: string, name: string) => void;
+  /** Open the source preview at an exact line (used by the internal-function view). */
+  onFocusLine: (fileId: string, line: number) => void;
+  /** Trace this file to its data stores / config keys through the graph (AI intent trace_flow). */
+  onTraceFlow: (fileId: string, target: string) => void;
   focus: { id: string; line: number; seq: number } | null;
   previewOpen: boolean;
   onTogglePreview: () => void;
@@ -125,7 +129,7 @@ const KIND_STYLE: Record<SymbolKind, { label: string; className: string }> = {
 /** Used if a newer backend sends a symbol kind this build does not know yet. */
 const FALLBACK_KIND = { label: "sym", className: "bg-slate-100 text-slate-600 ring-slate-200" };
 
-const LANGUAGE_LABEL = { python: "Python", typescript: "TypeScript", javascript: "JavaScript" } as const;
+const LANGUAGE_LABEL = { python: "Python", typescript: "TypeScript", javascript: "JavaScript", go: "Go", java: "Java", csharp: "C#", php: "PHP" } as const;
 const SYMBOL_PREVIEW = 8;
 
 function RiskBadge({ level }: { level: RiskLevel }) {
@@ -161,6 +165,122 @@ function SectionTitle({ color, title, right }: { color?: string; title: string; 
       {title}
       {right && <span className="ml-auto font-mono text-[10px] font-normal text-slate-400">{right}</span>}
     </h3>
+  );
+}
+
+const FUNCTION_PREVIEW = 15;
+
+/**
+ * The function-level view of one file, kept out of the main canvas on purpose: only this file's
+ * function nodes and the `calls` edges between them are drawn, as rows. The main graph stays
+ * file-level, so a large repo can never freeze the canvas from here.
+ */
+function InternalFunctions({
+  graph,
+  filePath,
+  activeLine,
+  onFocusLine,
+}: {
+  graph: GraphPayload;
+  filePath: string;
+  activeLine: number | null;
+  onFocusLine: (fileId: string, line: number) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const { nodes, edges } = useMemo(() => getFunctionSubgraph(graph, filePath), [graph, filePath]);
+  const [expanded, setExpanded] = useState(false);
+  const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  const callees = useMemo(() => {
+    const map = new Map<string, CodeNode[]>();
+    for (const e of edges) {
+      const target = byId.get(e.target);
+      if (!target) continue;
+      if (!map.has(e.source)) map.set(e.source, []);
+      map.get(e.source)!.push(target);
+    }
+    return map;
+  }, [edges, byId]);
+  const shown = expanded ? nodes : nodes.slice(0, FUNCTION_PREVIEW);
+
+  const focus = (node: CodeNode) => {
+    const line = functionFocusLine(node);
+    if (line !== null) onFocusLine(filePath, line);
+  };
+
+  return (
+    <section className="overflow-hidden rounded-lg border border-slate-200">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-2 whitespace-nowrap bg-slate-50 px-3 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-slate-100"
+      >
+        <IconChevronDown size={13} className={`shrink-0 transition-transform ${open ? "rotate-180" : ""}`} />
+        Internal functions
+        <span className="ml-auto font-mono text-[10px] font-normal text-slate-400">
+          {nodes.length} {nodes.length === 1 ? "function" : "functions"} · {edges.length} {edges.length === 1 ? "call" : "calls"}
+        </span>
+      </button>
+      {open &&
+        (nodes.length === 0 ? (
+          <p className="border-t border-slate-200 px-3 py-2 text-xs text-slate-500">
+            No internal function calls were parsed for this file.
+          </p>
+        ) : (
+          <>
+            <ul className="divide-y divide-slate-100 border-t border-slate-200">
+              {shown.map((fn) => {
+                const line = functionFocusLine(fn);
+                const targets = callees.get(fn.id) ?? [];
+                return (
+                  <li key={fn.id} className="px-3 py-1.5">
+                    <div className="flex items-center gap-2">
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-500" aria-hidden />
+                      <button
+                        type="button"
+                        onClick={() => focus(fn)}
+                        disabled={line === null}
+                        title={line === null ? "Line not reported by the parser" : `Show ${fn.label} at line ${line}`}
+                        className={`min-w-0 flex-1 truncate text-left font-mono text-xs text-slate-800 hover:text-sky-700 disabled:cursor-default disabled:text-slate-400 ${
+                          line !== null && line === activeLine ? "text-amber-700" : ""
+                        }`}
+                      >
+                        {fn.label}
+                      </button>
+                      {line !== null && <span className="shrink-0 font-mono text-[10px] text-slate-400">L{line}</span>}
+                    </div>
+                    {targets.length > 0 && (
+                      <p className="mt-0.5 flex flex-wrap items-center gap-1 pl-3.5 text-[10px] text-slate-500">
+                        calls
+                        {targets.map((target) => (
+                          <button
+                            key={target.id}
+                            type="button"
+                            onClick={() => focus(target)}
+                            title={`Show ${target.label} at line ${functionFocusLine(target) ?? "?"}`}
+                            className="max-w-full truncate rounded bg-slate-50 px-1.5 py-px font-mono text-[10px] text-slate-700 ring-1 ring-slate-200 hover:ring-sky-300 hover:text-sky-800"
+                          >
+                            {target.label}
+                          </button>
+                        ))}
+                      </p>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            {nodes.length > FUNCTION_PREVIEW && (
+              <button
+                type="button"
+                onClick={() => setExpanded((e) => !e)}
+                className="w-full border-t border-slate-200 bg-white px-3 py-1.5 text-[11px] font-medium text-sky-700 hover:bg-slate-50"
+              >
+                {expanded ? "Show fewer" : `Show all ${nodes.length}`}
+              </button>
+            )}
+          </>
+        ))}
+    </section>
   );
 }
 
@@ -334,6 +454,8 @@ export default function BlastInspector({
   onSimulate,
   onAskAbout,
   onFocusSymbol,
+  onFocusLine,
+  onTraceFlow,
   focus,
   previewOpen,
   onTogglePreview,
@@ -420,6 +542,31 @@ export default function BlastInspector({
                   >
                     <IconSparkle size={12} /> Ask AI about this file
                   </button>
+                  {(graph.nodes.some((n) => n.node_type === "db_table") ||
+                    graph.nodes.some((n) => n.node_type === "config_key")) && (
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {graph.nodes.some((n) => n.node_type === "db_table") && (
+                        <button
+                          type="button"
+                          onClick={() => onTraceFlow(node.id, "database")}
+                          title="Ask the AI to trace the shortest graph path from this file to a database table"
+                          className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border border-sky-200 bg-sky-50 px-2 text-[10px] font-semibold text-sky-700 hover:bg-sky-100"
+                        >
+                          Trace to database
+                        </button>
+                      )}
+                      {graph.nodes.some((n) => n.node_type === "config_key") && (
+                        <button
+                          type="button"
+                          onClick={() => onTraceFlow(node.id, "config_key")}
+                          title="Ask the AI to trace the shortest graph path from this file to a config key"
+                          className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border border-sky-200 bg-sky-50 px-2 text-[10px] font-semibold text-sky-700 hover:bg-sky-100"
+                        >
+                          Trace to config
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div
                   className="flex w-20 shrink-0 flex-col items-center rounded-lg border border-slate-200 px-2 py-1.5"
@@ -524,6 +671,7 @@ export default function BlastInspector({
               highlightLine={focusLine}
               focusSeq={focus?.seq ?? 0}
             />
+            <InternalFunctions graph={graph} filePath={node.id} activeLine={focusLine} onFocusLine={onFocusLine} />
             <ImportsSection outgoing={outgoing} external={node.external_imports ?? []} onSelect={onSelect} onFocusSymbol={onFocusSymbol} />
             <RefactoringWaves graph={graph} selectedId={node.id} onSelect={onSelect} />
           </>

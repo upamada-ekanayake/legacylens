@@ -29,7 +29,12 @@ SKIP_DIRS = {
 }
 SKIP_SUFFIXES = (".min.js", ".bundle.js")
 MAX_FILE_BYTES = 200_000
+MAX_FILES_LIMIT = 500  # V2: was 50 in V1
 TOTAL_TIMEOUT_SECONDS = 10.0
+# Churn needs one extra GitHub call per commit (the list endpoint carries no `files`), so it is
+# deliberately small. Set CHURN_COMMITS=0 to turn churn off, or 30+ with a GITHUB_TOKEN.
+CHURN_COMMITS = max(0, min(100, int(os.getenv("CHURN_COMMITS", "10") or "10")))
+COMPARE_FILE_LIMIT = 300  # GitHub truncates a compare at 300 files; past that, do a full fetch
 CACHE_TTL_SECONDS = env_seconds("ANALYZE_CACHE_TTL_SECONDS", 300)
 
 _REPO_URL = re.compile(
@@ -241,7 +246,13 @@ async def _download(client: httpx.AsyncClient, sem: asyncio.Semaphore, entry: _F
     return entry.path, None
 
 
-async def _fetch(ref: RepoRef, max_files: int, max_depth: int) -> GraphPayload:
+async def _fetch(
+    ref: RepoRef,
+    max_files: int,
+    max_depth: int,
+    reuse: Optional[dict[str, str]] = None,
+    changed: Optional[set[str]] = None,
+) -> tuple[GraphPayload, dict[str, str]]:
     warnings: list[str] = []
     async with httpx.AsyncClient(headers=_headers(), timeout=8.0, follow_redirects=True) as client:
         candidates = ref.ref_candidates()
@@ -273,19 +284,36 @@ async def _fetch(ref: RepoRef, max_files: int, max_depth: int) -> GraphPayload:
             entries, truncated = await _list_via_contents(client, ref, branch, max_files, max_depth)
         if not entries:
             raise FetchError(_skipped_message(skipped, max_depth) if skipped else NO_SOURCE_MESSAGE)
+        churn = await fetch_churn(client, ref.owner, ref.repo, CHURN_COMMITS)
+        entry_paths = {e.path for e in entries}
+        if reuse is not None and changed is not None:
+            # Incremental: keep the unchanged files from the previous snapshot, download only changed ones.
+            files = {p: text for p, text in reuse.items() if p in entry_paths and p not in changed}
+            to_download = [e for e in entries if e.path in changed]
+        else:
+            files = {}
+            to_download = entries
         sem = asyncio.Semaphore(10)
-        results = await asyncio.gather(*(_download(client, sem, e) for e in entries))
+        results = await asyncio.gather(*(_download(client, sem, e) for e in to_download))
+        downloaded = {path: text for path, text in results if text is not None}
+        files.update(downloaded)
+        if reuse is not None and changed is not None:
+            warnings.append(
+                f"Incremental analysis: reused {len(files) - len(downloaded)} unchanged files and read "
+                f"{len(downloaded)} from GitHub."
+            )
+        failed_downloads = len(to_download) - len(downloaded)
 
-    files = {path: text for path, text in results if text is not None}
     if not files:
         raise FetchError("Could not download any source files from GitHub. Try the sample project.")
-    failed = len(entries) - len(files)
-    if failed:
-        warnings.append(f"{failed} of {len(entries)} files could not be downloaded and were skipped.")
+    if failed_downloads:
+        warnings.append(
+            f"{failed_downloads} of {len(to_download)} changed files could not be downloaded and were skipped."
+        )
     if listing_incomplete:
         warnings.append("GitHub returned a partial file listing for this very large repository.")
 
-    nodes, edges, cycles = build_graph(files)
+    nodes, edges, cycles = build_graph(files, churn)
     unparsable = [n for n in nodes if n.parse_error]
     if unparsable:
         example = unparsable[0]
@@ -299,7 +327,7 @@ async def _fetch(ref: RepoRef, max_files: int, max_depth: int) -> GraphPayload:
         if truncated
         else None
     )
-    return GraphPayload(
+    graph = GraphPayload(
         source_type="github",
         repo_name=f"{ref.owner}/{ref.repo}",
         truncated=truncated,
@@ -311,20 +339,158 @@ async def _fetch(ref: RepoRef, max_files: int, max_depth: int) -> GraphPayload:
         ref=branch,
         warnings=warnings,
     )
+    return graph, files
 
 
-async def fetch_github_graph(repo_url: str, max_files: int = 50, max_depth: int = 4) -> GraphPayload:
-    """Analyze a public GitHub repo within a 10s budget; repeated calls within the TTL are served from memory."""
+async def resolve_commit(repo_url: str) -> str:
+    """The commit SHA that HEAD (or the branch/tag in the URL) points at right now. One GitHub API call."""
     ref = parse_repo_ref(repo_url)
+    target = ref.ref_path or "HEAD"
+    try:
+        async with httpx.AsyncClient(headers=_headers(), timeout=8.0, follow_redirects=True) as client:
+            response = await client.get(f"{API_ROOT}/repos/{ref.owner}/{ref.repo}/commits/{quote(target, safe='/')}")
+    except httpx.HTTPError as exc:
+        raise FetchError("Could not reach GitHub. Check your connection or use the sample project.") from exc
+    _raise_for_status(response, ref.owner, ref.repo)
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise FetchError("GitHub returned an unexpected response. Try again or use the sample project.") from exc
+    sha = data.get("sha") if isinstance(data, dict) else None
+    if not isinstance(sha, str) or not sha:
+        raise FetchError("GitHub did not return a commit for this repository.")
+    return sha
+
+
+async def fetch_churn(
+    client: httpx.AsyncClient, owner: str, repo: str, limit: int = CHURN_COMMITS
+) -> dict[str, int]:
+    """How many of the last `limit` commits touched each path (one API call per commit).
+
+    The commits list endpoint does not include `files`, so the per-commit call is required. Failures
+    are silently ignored: churn is enrichment, never a reason to fail an analysis.
+    """
+    if limit <= 0:
+        return {}
+    try:
+        response = await client.get(f"{API_ROOT}/repos/{owner}/{repo}/commits", params={"per_page": limit})
+        if response.status_code != 200:
+            return {}
+        commits = response.json()
+    except (httpx.HTTPError, ValueError):
+        return {}
+    shas = [c.get("sha") for c in commits if isinstance(c, dict) and isinstance(c.get("sha"), str)][:limit]
+
+    async def files_of(sha: str) -> list[str]:
+        try:
+            response = await client.get(f"{API_ROOT}/repos/{owner}/{repo}/commits/{sha}")
+            if response.status_code != 200:
+                return []
+            data = response.json()
+        except (httpx.HTTPError, ValueError):
+            return []
+        return [f["filename"] for f in data.get("files", []) if isinstance(f, dict) and isinstance(f.get("filename"), str)]
+
+    counts: dict[str, int] = {}
+    for names in await asyncio.gather(*(files_of(sha) for sha in shas)):
+        for name in names:
+            counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+async def pull_request_shas(repo_url: str, number: int) -> tuple[str, str, str]:
+    """(base sha, head sha, title) for a pull request. One GitHub API call."""
+    ref = parse_repo_ref(repo_url)
+    try:
+        async with httpx.AsyncClient(headers=_headers(), timeout=8.0, follow_redirects=True) as client:
+            response = await client.get(f"{API_ROOT}/repos/{ref.owner}/{ref.repo}/pulls/{number}")
+    except httpx.HTTPError as exc:
+        raise FetchError("Could not reach GitHub. Check your connection.") from exc
+    if response.status_code == 404:
+        raise FetchError(f"Pull request #{number} was not found in {ref.owner}/{ref.repo}.")
+    if response.status_code != 200:
+        raise FetchError(f"GitHub refused the pull request request ({response.status_code}).")
+    data = response.json()
+    base = (data.get("base") or {}).get("sha")
+    head = (data.get("head") or {}).get("sha")
+    if not base or not head:
+        raise FetchError("GitHub returned a pull request without commit SHAs.")
+    return base, head, str(data.get("title") or f"PR #{number}")
+
+
+async def changed_files(repo_url: str, base_sha: str, head_sha: str) -> Optional[tuple[set[str], set[str]]]:
+    """(added or modified paths, removed paths) between two commits, or None when GitHub cannot say."""
+    ref = parse_repo_ref(repo_url)
+    try:
+        async with httpx.AsyncClient(headers=_headers(), timeout=8.0, follow_redirects=True) as client:
+            response = await client.get(f"{API_ROOT}/repos/{ref.owner}/{ref.repo}/compare/{base_sha}...{head_sha}")
+    except httpx.HTTPError:
+        return None
+    if response.status_code != 200:
+        return None
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, list) or len(files) >= COMPARE_FILE_LIMIT:
+        return None  # no file list, or a truncated one: fall back to a full fetch
+    changed: set[str] = set()
+    removed: set[str] = set()
+    for item in files:
+        if not isinstance(item, dict) or not isinstance(item.get("filename"), str):
+            continue
+        if item.get("status") == "removed":
+            removed.add(item["filename"])
+        else:
+            changed.add(item["filename"])
+    return changed, removed
+
+
+async def fetch_github_graph_with_sources(
+    repo_url: str,
+    max_files: int = MAX_FILES_LIMIT,
+    max_depth: int = 4,
+    commit_sha: Optional[str] = None,
+    reuse: Optional[dict[str, str]] = None,
+    changed: Optional[set[str]] = None,
+) -> tuple[GraphPayload, dict[str, str]]:
+    """Analyze a repo and also return the source text of every analyzed file (saved for incremental runs)."""
+    ref = parse_repo_ref(repo_url)
+    if commit_sha:
+        ref = RepoRef(ref.owner, ref.repo, None, commit_sha)
     key = (ref.owner.lower(), ref.repo.lower(), ref.ref_path or "")
     hit = _cache.get(key)
     if hit is not None:
-        return hit.model_copy(deep=True, update={"cached": True})
+        return hit.model_copy(deep=True, update={"cached": True}), {}
     try:
-        graph = await asyncio.wait_for(_fetch(ref, max_files, max_depth), timeout=TOTAL_TIMEOUT_SECONDS)
+        return await asyncio.wait_for(
+            _fetch(ref, max_files, max_depth, reuse=reuse, changed=changed), timeout=TOTAL_TIMEOUT_SECONDS
+        )
     except asyncio.TimeoutError as exc:
         raise FetchError("GitHub fetch timed out. Try a smaller repo or use the sample project.") from exc
     except httpx.HTTPError as exc:
         raise FetchError("Could not reach GitHub. Check your connection or use the sample project.") from exc
-    _cache.set(key, graph.model_copy(deep=True))
+
+
+async def fetch_github_graph(
+    repo_url: str,
+    max_files: int = MAX_FILES_LIMIT,
+    max_depth: int = 4,
+    commit_sha: Optional[str] = None,
+    reuse: Optional[dict[str, str]] = None,
+    changed: Optional[set[str]] = None,
+) -> GraphPayload:
+    """Analyze a public GitHub repo within a 10s budget; repeated calls within the TTL are served from memory.
+
+    With `commit_sha`, the files are read at that exact commit, so a saved snapshot always matches the
+    commit it is stored under.
+    """
+    graph, sources = await fetch_github_graph_with_sources(
+        repo_url, max_files, max_depth, commit_sha=commit_sha, reuse=reuse, changed=changed
+    )
+    if sources:  # only a fresh fetch is worth caching; a cache hit already knows the graph
+        ref = parse_repo_ref(repo_url)
+        effective = commit_sha or ref.ref_path or ""
+        _cache.set((ref.owner.lower(), ref.repo.lower(), effective), graph.model_copy(deep=True))
     return graph

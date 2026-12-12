@@ -833,7 +833,7 @@ export default function GraphCanvas({
   );
 }
 
-const LANG_SHORT = { python: "Python", typescript: "TS", javascript: "JS" } as const;
+const LANG_SHORT = { python: "Python", typescript: "TS", javascript: "JS", go: "Go", java: "Java", csharp: "C#", php: "PHP" } as const;
 const CARD_W = 288;
 
 function EdgeCard({

@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+import app.parser as parser_module
 from app.graph_engine import compute_blast_radius
 from app.models import GraphPayload
 from app.parser import build_graph
@@ -179,8 +180,16 @@ def test_ai_patches_must_match_parsed_files_and_lines() -> None:
     assert checks[5]["ok"] is False
 
 
+def _file_only(graph):  # noqa: ANN001, ANN201 - keeps the V1 file-level expectations in these tests
+    """The UI only ever draws file nodes, so exports and health are checked on that view."""
+    from app.graph_engine import file_view
+
+    nodes, edges = file_view(graph.nodes, graph.edges)
+    return graph.model_copy(update={"nodes": nodes, "edges": edges})
+
+
 def test_mermaid_export_reflects_the_parsed_graph() -> None:
-    sample = get_sample_graph()
+    sample = _file_only(get_sample_graph())
     mermaid = _run(sample, impact_target="backend/auth.py")["mermaid"]
     lines = mermaid.splitlines()
     assert lines[0] == "```mermaid" and lines[2] == "flowchart LR" and lines[-1] == "```"
@@ -199,7 +208,7 @@ def test_mermaid_export_reflects_the_parsed_graph() -> None:
 
 
 def test_architecture_health_matches_the_documented_formula() -> None:
-    for graph in (get_sample_graph(), _graph(PY_REPO), _graph(TS_REPO)):
+    for graph in (_file_only(get_sample_graph()), _graph(PY_REPO), _graph(TS_REPO)):
         health = _run(graph)["health"]
         n = len(graph.nodes)
         cyclic = {x for c in graph.cycles for x in c.nodes}
@@ -219,9 +228,11 @@ def test_architecture_health_matches_the_documented_formula() -> None:
         assert health["cycleFiles"] == len(cyclic) and health["bridges"] == bridges
 
 
-def test_template_reports_definitions_past_the_preview_instead_of_crashing() -> None:
-    # Regression: psf/requests crashed the workbench. Source previews stop at 400 lines, and the
-    # template read past the end when a moved definition lived further down the file.
+def test_template_reports_definitions_past_the_preview_instead_of_crashing(monkeypatch) -> None:
+    # Regression: psf/requests crashed the workbench. A source preview stops at its line cap, and the
+    # template read past the end when a moved definition lived further down the file. The cap is
+    # patched to 400 here so this test keeps its original shape after Part 2 raised it to 5,000.
+    monkeypatch.setattr(parser_module, "PREVIEW_MAX_LINES", 400)
     filler = "".join(f"# padding line {i}\n" for i in range(420))  # comments: no symbols, so the 80-symbol cap is not hit
     graph = _graph(
         {

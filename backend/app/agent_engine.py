@@ -18,7 +18,7 @@ import httpx
 
 from .cache import TTLCache, env_seconds
 from .graph_engine import compute_blast_radius, dependency_order
-from .models import AskResponse, GraphPayload, ImpactReport
+from .models import AskResponse, ChangedFile, FlowPath, GraphPayload, ImpactReport
 from .sample_data import get_sample_graph
 
 NO_KEY_MESSAGE = "AI Q&A unavailable — no API key configured."
@@ -41,9 +41,15 @@ def clear_answer_cache() -> None:
 
 
 def _answer_cache_key(
-    question: str, provider: "Provider", graph: GraphPayload, selected: Optional[str], impact: Optional[ImpactReport]
+    question: str,
+    provider: "Provider",
+    graph: GraphPayload,
+    selected: Optional[str],
+    impact: Optional[ImpactReport],
+    flow: Optional[FlowPath] = None,
 ) -> str:
     facts = {
+        "flow": flow.model_dump() if flow else None,
         "q": " ".join(question.split()).lower(),
         "p": [provider.name, provider.model],
         "repo": graph.repo_name,
@@ -264,6 +270,42 @@ def _check(resp: httpx.Response, provider: Provider) -> None:
         raise LLMError(f"The AI provider returned an error ({resp.status_code}).")
 
 
+# --------------------------------------------------------------------------- flow tracing
+
+MAX_FLOW_NOTE_CHARS = 400
+
+
+def build_flow_context(path: FlowPath) -> str:
+    """Only the traced nodes and the edges between them: no other file from the graph is sent."""
+    lines = [
+        f"Traced path: {path.start_id} -> {path.target_id} ({len(path.steps)} nodes, {len(path.steps) - 1} edges).",
+        "Steps (index. id [node_type] path:line — reached via relation):",
+    ]
+    for index, step in enumerate(path.steps):
+        where = f" {step.path}:L{step.start_line}" if step.start_line else f" {step.path}"
+        via = f" — via {step.via}" if step.via else " — start"
+        lines.append(f"{index + 1}. {step.id} [{step.node_type}]{where}{via}")
+    if path.note:
+        lines.append(path.note[:MAX_FLOW_NOTE_CHARS])
+    lines.append("No other file is part of this question.")
+    return "\n".join(lines)
+
+
+def build_flow_fallback(path: FlowPath, reason: str) -> str:
+    """Graph-only answer: the steps are facts, the narration is not needed."""
+    lines = [
+        f"_The AI provider is unavailable right now ({reason}), so this path is computed directly from the parsed graph._",
+        "",
+        f"**Traced path from `{path.start_id}` to `{path.target_id}`** ({len(path.steps)} nodes):",
+    ]
+    for index, step in enumerate(path.steps[:-1]):
+        relation = path.steps[index + 1].via or "linked to"
+        lines.append(f"{index + 1}. `{step.id}` → {relation} → `{path.steps[index + 1].id}`")
+    lines.append(f"{len(path.steps)}. `{path.target_id}` ({path.steps[-1].node_type}).")
+    lines.append("Shortest graph path only: runtime conditions are not modelled.")
+    return "\n".join(lines)
+
+
 def build_context(
     graph: GraphPayload,
     selected_node_id: Optional[str],
@@ -325,6 +367,20 @@ _NARRATIVE_SYSTEM = (
     "the graph. Cite files by exact path in backticks. Clearly state when something is not present in the parsed graph. "
     + _GROUNDING_RULES
 )
+_FLOW_SYSTEM = (
+    "You are the Flow agent. Explain the traced data flow step by step, from the first node to the last, "
+    "in at most 150 words. Name each step's file path and line when given, say which relation links the steps "
+    "(imports, calls, uses, contains), and cite paths in backticks. The path is the output of a graph search, "
+    "not a runtime trace: do not claim runs, conditions or ordering that the steps do not state. "
+    + _GROUNDING_RULES
+)
+_PR_SYSTEM = (
+    "You are the Pull Request reviewer. Explain what this change does and which architectural risks it carries, "
+    "in at most 180 words, using only the changed files, their dependents and the removed paths given. "
+    "Say plainly when a changed file has no dependents in the parsed graph. Cite paths in backticks. "
+    + _GROUNDING_RULES
+)
+MAX_PR_FILES_IN_PROMPT = 40
 
 
 def extract_references(answer: str, graph: GraphPayload) -> list[str]:
@@ -343,6 +399,7 @@ async def run_codebase_agent(
     graph: Optional[GraphPayload],
     selected_node_id: Optional[str] = None,
     impact_report: Optional[ImpactReport] = None,
+    flow: Optional[FlowPath] = None,
 ) -> AskResponse:
     provider = get_provider()
     if provider is None:
@@ -367,7 +424,7 @@ async def run_codebase_agent(
         impact_report = compute_blast_radius(selected_node_id, graph.nodes, graph.edges)
         trace.append(f"context: computed blast radius for {selected_node_id}")
 
-    cache_key = _answer_cache_key(question, provider, graph, selected_node_id, impact_report)
+    cache_key = _answer_cache_key(question, provider, graph, selected_node_id, impact_report, flow)
     cached = _answer_cache.get_with_age(cache_key)
     if cached is not None:
         answer_copy, age = cached
@@ -376,36 +433,49 @@ async def run_codebase_agent(
             + (answer_copy.agent_trace or [])}
         )
 
-    context = build_context(graph, selected_node_id, impact_report)
-    user_prompt = f"<code_graph>\n{context}\n</code_graph>\n\nQuestion: {question}"
+    if flow is not None:
+        user_prompt = f"<traced_flow>\n{build_flow_context(flow)}\n</traced_flow>\n\nQuestion: {question}"
+        trace.append(f"flow: {len(flow.steps)} nodes in the prompt, full graph not sent")
+    else:
+        context = build_context(graph, selected_node_id, impact_report)
+        user_prompt = f"<code_graph>\n{context}\n</code_graph>\n\nQuestion: {question}"
 
     started = time.perf_counter()
     try:
-        results = await asyncio.gather(
-            _call_with_key_fallback(provider, _ARCHITECTURE_SYSTEM, user_prompt, trace, "architecture"),
-            _call_with_key_fallback(provider, _DEPENDENCY_SYSTEM, user_prompt, trace, "dependency"),
-            return_exceptions=True,
-        )
-        notes: list[str] = []
-        for agent, result in zip(("architecture", "dependency"), results):
-            if isinstance(result, LLMError):
-                trace.append(f"{agent}: failed ({result})")
-            elif isinstance(result, BaseException):
-                raise result
-            else:
-                notes.append(f"[{agent}] {result}")
-                trace.append(f"{agent}: ok")
-        if not notes:
-            raise next(r for r in results if isinstance(r, LLMError))
+        if flow is not None:
+            # One focused call: the prompt holds only the traced path.
+            answer = await _call_with_key_fallback(provider, _FLOW_SYSTEM, user_prompt, trace, "flow")
+            trace.append(f"flow: ok ({time.perf_counter() - started:.1f}s total)")
+        else:
+            results = await asyncio.gather(
+                _call_with_key_fallback(provider, _ARCHITECTURE_SYSTEM, user_prompt, trace, "architecture"),
+                _call_with_key_fallback(provider, _DEPENDENCY_SYSTEM, user_prompt, trace, "dependency"),
+                return_exceptions=True,
+            )
+            notes: list[str] = []
+            for agent, result in zip(("architecture", "dependency"), results):
+                if isinstance(result, LLMError):
+                    trace.append(f"{agent}: failed ({result})")
+                elif isinstance(result, BaseException):
+                    raise result
+                else:
+                    notes.append(f"[{agent}] {result}")
+                    trace.append(f"{agent}: ok")
+            if not notes:
+                raise next(r for r in results if isinstance(r, LLMError))
 
-        final_prompt = user_prompt + "\n\nSpecialist notes:\n" + "\n".join(notes)
-        answer = await _call_with_key_fallback(provider, _NARRATIVE_SYSTEM, final_prompt, trace, "narrative")
-        trace.append(f"narrative: ok ({time.perf_counter() - started:.1f}s total)")
+            final_prompt = user_prompt + "\n\nSpecialist notes:\n" + "\n".join(notes)
+            answer = await _call_with_key_fallback(provider, _NARRATIVE_SYSTEM, final_prompt, trace, "narrative")
+            trace.append(f"narrative: ok ({time.perf_counter() - started:.1f}s total)")
     except LLMError as exc:
         trace.append(f"failed: {exc}")
         if exc.transient:
             # Never cached: the next request retries the live LLM.
-            answer = build_fallback_answer(question, graph, selected_node_id, impact_report, str(exc).rstrip("."))
+            answer = (
+                build_flow_fallback(flow, str(exc).rstrip("."))
+                if flow is not None
+                else build_fallback_answer(question, graph, selected_node_id, impact_report, str(exc).rstrip("."))
+            )
             return AskResponse(
                 answer=answer,
                 referenced_nodes=extract_references(answer, graph),
@@ -425,3 +495,55 @@ async def run_codebase_agent(
     )
     _answer_cache.set(cache_key, response.model_copy(deep=True))
     return response
+
+
+# --------------------------------------------------------------------------- pull requests
+
+MAX_PR_DEPENDENTS_IN_PROMPT = 10
+
+
+def build_pr_context(title: str, changed: list[ChangedFile], removed_paths: list[str]) -> str:
+    """Only the changed files and their dependents: the rest of the graph is not sent."""
+    lines = [f"Pull request: {title}", f"Changed files ({len(changed)}):"]
+    for item in changed[:MAX_PR_FILES_IN_PROMPT]:
+        direct = ", ".join(item.direct_dependents[:MAX_PR_DEPENDENTS_IN_PROMPT]) or "none"
+        transitive = ", ".join(item.transitive_dependents[:MAX_PR_DEPENDENTS_IN_PROMPT]) or "none"
+        lines.append(f"- {item.path} (risk {item.risk_score}/100) direct dependents: {direct}; transitive: {transitive}")
+    if len(changed) > MAX_PR_FILES_IN_PROMPT:
+        lines.append(f"- ... {len(changed) - MAX_PR_FILES_IN_PROMPT} more changed files omitted")
+    lines.append("Removed paths: " + (", ".join(removed_paths[:MAX_PR_FILES_IN_PROMPT]) or "none"))
+    lines.append("No other file is part of this question.")
+    return "\n".join(lines)
+
+
+def build_pr_fallback(changed: list[ChangedFile], removed_paths: list[str], reason: str) -> str:
+    lines = [
+        f"_The AI provider is unavailable right now ({reason}), so this summary is computed directly from the parsed graph._",
+        "",
+        f"**Changed files ({len(changed)}):**",
+    ]
+    for item in changed[:MAX_FALLBACK_LIST]:
+        direct = _code_list(item.direct_dependents, 6) if item.direct_dependents else "no dependents in the parsed graph"
+        lines.append(f"- `{item.path}` (risk {item.risk_score}/100): {direct}")
+    if len(changed) > MAX_FALLBACK_LIST:
+        lines.append(f"- …and {len(changed) - MAX_FALLBACK_LIST} more changed files")
+    if removed_paths:
+        lines.append(f"**Removed paths:** {_code_list(removed_paths)}.")
+    return "\n".join(lines)
+
+
+async def explain_pull_request(
+    title: str, changed: list[ChangedFile], removed_paths: list[str], provider: Provider
+) -> tuple[str, bool, list[str], Optional[str]]:
+    """(answer, fallback_used, trace, error). A transient failure falls back to graph-only facts."""
+    trace = ["context: changed files and their dependents only"]
+    prompt = f"<pull_request>\n{build_pr_context(title, changed, removed_paths)}\n</pull_request>\n\nExplain this pull request."
+    try:
+        answer = await _call_with_key_fallback(provider, _PR_SYSTEM, prompt, trace, "pr")
+    except LLMError as exc:
+        trace.append(f"failed: {exc}")
+        if exc.transient:
+            return build_pr_fallback(changed, removed_paths, str(exc).rstrip(".")), True, trace + [FALLBACK_TRACE], None
+        return f"PR explanation is unavailable: {exc}", False, trace, str(exc)
+    trace.append("pr: ok")
+    return answer, False, trace, None

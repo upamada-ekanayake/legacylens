@@ -35,7 +35,11 @@ def _line_of(path: str, needle: str) -> int:
 def test_sample_graph_is_built_from_parsed_source() -> None:
     graph = get_sample_graph()
     assert graph.ingestion == "sample"
-    assert sorted((e.source, e.target, e.relation) for e in graph.edges) == [
+    # V3 graphs also carry config/db nodes; this test is about the file-level edges.
+    from app.graph_engine import file_view
+
+    _, file_edges = file_view(graph.nodes, graph.edges)
+    assert sorted((e.source, e.target, e.relation) for e in file_edges) == [
         ("backend/routes.py", "backend/auth.py", "imports"),
         ("backend/routes.py", "backend/billing.py", "imports"),
         ("frontend/CheckoutView.tsx", "frontend/apiClient.ts", "imports"),
@@ -223,7 +227,7 @@ def _trees_repo(tree: list[dict], sources: dict[str, str], *, branch: str = "mai
     return handler
 
 
-def test_trees_api_ingestion_caps_depth_skips_and_uses_default_branch(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_trees_api_ingestion_respects_depth_skips_and_uses_default_branch(monkeypatch: pytest.MonkeyPatch) -> None:
     blob = lambda p, size=10: {"path": p, "type": "blob", "size": size}  # noqa: E731
     tree = (
         [blob(f"pkg/m{i:02}.py") for i in range(55)]
@@ -235,8 +239,8 @@ def test_trees_api_ingestion_caps_depth_skips_and_uses_default_branch(monkeypatc
     body = client.post("/api/analyze", json={"repo_url": "https://github.com/acme/shop"}).json()
     paths = [n["path"] for n in body["nodes"]]
     assert body["ingestion"] == "git-trees" and body["ref"] == "main" and body["cached"] is False
-    assert len(paths) == 50 and body["truncated"] is True and "first 50" in body["truncation_notice"]
-    assert paths[0] == "app.py"  # breadth-first: root files first
+    assert len(paths) == 57 and body["truncated"] is False  # V2 cap is 500: nothing is cut here
+    assert "app.py" in paths and "pkg/m00.py" in paths  # breadth-first kept every root-level file
     assert not any(p.startswith("node_modules/") or p.endswith(".min.js") or p == "big.py" for p in paths)
     assert all("/contents" not in u for u in seen)  # Trees path never touched the Contents API
     assert any(u.startswith(f"{github_fetcher.RAW_ROOT}/acme/shop/main/") for u in seen)

@@ -9,10 +9,11 @@ import {
   fetchImpact,
   getStatus,
   isWakingError,
+  loadReport,
   loadSample,
   withWakeRetry,
 } from "@/lib/api";
-import { architectureHealth, localBlastRadius, riskBreakdown, topHotspot } from "@/lib/graphAlgo";
+import { architectureHealth, fileOnlyGraph, localBlastRadius, riskBreakdown, topHotspot } from "@/lib/graphAlgo";
 import { whatBreaksQuestion } from "@/lib/questions";
 import sampleSnapshot from "@/lib/sample-graph.json";
 import type { LayoutMode } from "@/lib/graphLayout";
@@ -27,6 +28,8 @@ import PresetChips, { type Preset } from "./PresetChips";
 import QuickFinder from "./QuickFinder";
 import Sidebar, { containment } from "./Sidebar";
 import SimulateDiffModal from "./SimulateDiffModal";
+import OnboardingDashboard from "./OnboardingDashboard";
+import SaveReportDialog from "./SaveReportDialog";
 import { IconBolt, IconDiff, IconLogo, IconRadar, IconSparkle, IconSpinner, IconX } from "./icons";
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : "Unexpected error.");
@@ -83,6 +86,9 @@ export default function Workbench() {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [focus, setFocus] = useState<{ id: string; line: number; seq: number } | null>(null);
   const [finderOpen, setFinderOpen] = useState(false);
+  const [startOpen, setStartOpen] = useState(false);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
   // Below md the inspector + AI panel is a slide-over drawer instead of a column.
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerClose = useRef<HTMLButtonElement>(null);
@@ -105,6 +111,31 @@ export default function Workbench() {
       window.removeEventListener("resize", onResize);
     };
   }, [drawerOpen]);
+
+  // ?report=<name> loads a saved snapshot from the backend database, with no GitHub call.
+  useEffect(() => {
+    const name = new URLSearchParams(window.location.search).get("report");
+    if (!name) return;
+    let alive = true;
+    setBooting(true);
+    loadReport(name)
+      .then((payload) => {
+        if (!alive) return;
+        setGraph(payload);
+        setLoadedIn(0);
+        setAnalyzeError(null);
+        setLinkError(null);
+      })
+      .catch((err: unknown) => {
+        if (!alive) return;
+        const status = (err as { status?: number }).status;
+        setLinkError(status === 404 ? "Report not found or is private." : "The saved report could not be loaded.");
+      })
+      .finally(() => alive && setBooting(false));
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Quick-finder shortcuts: "/" or Ctrl/Cmd+K, ignored while typing in a field.
   useEffect(() => {
@@ -174,8 +205,10 @@ export default function Workbench() {
 
   const activeImpact = impact && impact.target_id === selectedId ? impact : null;
 
-  const showGraph = (payload: GraphPayload, seconds: number | null) => {
+  const showGraph = (incoming: GraphPayload, seconds: number | null) => {
     impactSeq.current++; // drop any in-flight impact request for the old graph
+    // V2 payloads also carry function nodes; the canvas, counts and exports stay file-level.
+    const payload = fileOnlyGraph(incoming);
     setGraph(payload);
     setSelectedId(null);
     setImpact(null);
@@ -192,7 +225,8 @@ export default function Workbench() {
   };
 
   /** Replace the graph with an engine result, keeping the current selection if the file still exists. */
-  const adoptEngineGraph = (payload: GraphPayload) => {
+  const adoptEngineGraph = (incoming: GraphPayload) => {
+    const payload = fileOnlyGraph(incoming);
     setGraph(payload);
     setSelectedId((id) => (id && payload.nodes.some((n) => n.id === id) ? id : null));
   };
@@ -304,6 +338,7 @@ export default function Workbench() {
   const ask = async (
     question: string,
     context?: { selectedId: string | null; impact: ImpactReport | null },
+    trace?: { target: string },
   ): Promise<{ response: AskResponse; messageId: number } | null> => {
     const seq = graphSeq.current;
     setMessages((m) => [...m, { id: ++messageSeq.current, role: "user", text: question }]);
@@ -316,6 +351,7 @@ export default function Workbench() {
         graph,
         selected_node_id: context ? context.selectedId : selectedId,
         impact_report: context ? context.impact : activeImpact,
+        ...(trace ? { intent: "trace_flow" as const, trace_target: trace.target } : {}),
       });
       if (seq !== graphSeq.current) return null;
       if (!response.available) setAskUnavailable(true);
@@ -333,7 +369,11 @@ export default function Workbench() {
   };
 
   /** Switch to the Archaeologist tab and submit `question` immediately (no prefill-only step). */
-  const askNow = (question: string, context?: { selectedId: string | null; impact: ImpactReport | null }) => {
+  const askNow = (
+    question: string,
+    context?: { selectedId: string | null; impact: ImpactReport | null },
+    trace?: { target: string },
+  ) => {
     if (asking) {
       setDraft(question); // one request at a time: keep the question ready to send
       setRightTab("ai");
@@ -342,7 +382,15 @@ export default function Workbench() {
     setDraft("");
     setRightTab("ai");
     openDrawerOnMobile();
-    void ask(question, context);
+    void ask(question, context, trace);
+  };
+
+  /** Select `fileId` and open its source preview at an exact line (function nodes carry their own line). */
+  const focusSourceLine = (fileId: string, line: number) => {
+    if (fileId !== selectedId) selectNode(fileId);
+    setFocus((f) => ({ id: fileId, line, seq: (f?.seq ?? 0) + 1 }));
+    setPreviewOpen(true);
+    setRightTab("blast");
   };
 
   /** Select `fileId` (running impact if it changed), open its source preview at `name`'s parsed line. */
@@ -372,6 +420,14 @@ export default function Workbench() {
   };
 
   /** "Ask AI about this file": select it (if needed) and submit a blast-radius question about it. */
+  /** Trace a file to its data stores / config keys: the backend sends only that path to the model. */
+  const traceFlow = (id: string, target: string) => {
+    const node = graph?.nodes.find((n) => n.id === id);
+    if (!node) return;
+    const what = target === "config_key" ? "configuration keys" : "data stores";
+    askNow(`Trace the data flow from \`${node.path}\` to its ${what}.`, { selectedId: id, impact: null }, { target });
+  };
+
   const askAbout = (id: string) => {
     if (!graph || !graph.nodes.some((n) => n.id === id)) return;
     let context: { selectedId: string; impact: ImpactReport | null } = { selectedId: id, impact: activeImpact };
@@ -406,6 +462,27 @@ export default function Workbench() {
 
       {/* context row */}
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3 text-xs whitespace-nowrap md:px-4">
+        {graph && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setStartOpen(true)}
+              title="Riskiest files, cycles and entry points"
+              className="h-7 rounded-md border border-sky-200 bg-sky-50 px-2 text-[11px] font-semibold text-sky-700 hover:bg-sky-100"
+            >
+              Start Here
+            </button>
+            <button
+              type="button"
+              onClick={() => setSaveOpen(true)}
+              title="Share a link to this analysis. Public links need no account."
+              className="h-7 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Save Report ⚠
+            </button>
+          </div>
+        )}
+        {linkError && <span className="shrink-0 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">{linkError}</span>}
         <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-slate-500">
           {graph ? (
             <>
@@ -442,7 +519,7 @@ export default function Workbench() {
                   {activeImpact && (
                     <span
                       className="hidden shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold sm:inline-block"
-                      title={riskBreakdown(activeImpact)}
+                      title={riskBreakdown(activeImpact, selectedNode.churn_count ?? 0, selectedNode.is_test ?? false)}
                       style={{
                         color: containment(activeImpact.risk_score).text,
                         background: `${containment(activeImpact.risk_score).color}14`,
@@ -620,6 +697,8 @@ export default function Workbench() {
                   syncing={impactSyncing}
                   onAskAbout={askAbout}
                   onFocusSymbol={focusSymbol}
+                  onFocusLine={focusSourceLine}
+                  onTraceFlow={traceFlow}
                   focus={focus}
                   previewOpen={previewOpen}
                   onTogglePreview={() => setPreviewOpen((o) => !o)}
@@ -687,6 +766,22 @@ export default function Workbench() {
           }}
         />
       )}
+      {graph && startOpen && (
+        <OnboardingDashboard
+          graph={graph}
+          onClose={() => setStartOpen(false)}
+          onSelectFile={(path) => {
+            setStartOpen(false);
+            citeFile(path);
+          }}
+          onBreakCycle={(files) => {
+            const index = graph.cycles.findIndex((cycle) => files.every((file) => cycle.nodes.includes(file)));
+            setStartOpen(false);
+            setDiffOpen({ tab: "cycle", cycle: Math.max(index, 0) });
+          }}
+        />
+      )}
+      {graph && saveOpen && <SaveReportDialog graph={graph} onClose={() => setSaveOpen(false)} />}
     </div>
   );
 }
